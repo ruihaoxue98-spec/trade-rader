@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-19T01:04:09.662796+08:00",
+  "updated_at": "2026-12-19T01:30:33.820659+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -29,7 +29,9 @@
         "margin_used": 4500.0,
         "leverage": 5.0,
         "unrealized_pnl": 396.71,
-        "entry_rr": 2.47
+        "entry_rr": 2.47,
+        "last_checked_ts": 0,
+        "asset_type": "perp"
       },
       "ETH-USDT-SWAP": {
         "market": "okx_crypto",
@@ -48,7 +50,9 @@
         "margin_used": 1238.42,
         "leverage": 5.0,
         "unrealized_pnl": 277.66,
-        "entry_rr": 2.08
+        "entry_rr": 2.08,
+        "last_checked_ts": 0,
+        "asset_type": "perp"
       },
       "QQQ-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -67,7 +71,9 @@
         "margin_used": 742.48,
         "leverage": 5.0,
         "unrealized_pnl": 56.81,
-        "entry_rr": 2.0
+        "entry_rr": 2.0,
+        "last_checked_ts": 0,
+        "asset_type": "perp"
       },
       "COIN-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -86,7 +92,9 @@
         "margin_used": 260.75,
         "leverage": 5.0,
         "unrealized_pnl": -12.68,
-        "entry_rr": 2.0
+        "entry_rr": 2.0,
+        "last_checked_ts": 0,
+        "asset_type": "perp"
       },
       "AVGO-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -105,8 +113,13 @@
         "margin_used": 159.7,
         "leverage": 5.0,
         "unrealized_pnl": 0.0,
-        "entry_rr": 2.0
+        "entry_rr": 2.0,
+        "last_checked_ts": 0,
+        "asset_type": "perp"
       }
     }
-  }
+  },
+  "signal_history": {},
+  "last_weekly_report_week": "",
+  "pending_trades": []
 }
