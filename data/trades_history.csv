@@ -1,0 +1,2 @@
+﻿close_time,market,symbol,name,side,entry_tag,entry_time,entry_price,exit_price,leverage,notional,margin_used,hold_hours,exit_reason,gross_pnl,fee,net_pnl,return_on_margin_pct,entry_rr
+2026-12-18 23:11,okx_us_stock,MSTR-USDT-SWAP,MSTR,short,空点A-反弹受阻,2026-12-18 22:18,55.24,57.0,5.0,3020.76,604.15,0.9,初始硬止损,-96.24,3.02,-99.27,-16.43,3.13
