@@ -1,0 +1,54 @@
+name: Multi-Market Trade Radar & Paper Trader
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_ashare:
+        description: "强制扫描A股（即使在非交易时段）"
+        required: false
+        default: "false"
+      weekly_report:
+        description: "立刻发送一次策略复盘周报"
+        required: false
+        default: "false"
+      test_push:
+        description: "发送一条微信测试消息验证连通性"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run trade radar & paper trading engine
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          FORCE_ASHARE: ${{ github.event.inputs.force_ashare || 'false' }}
+          WEEKLY_REPORT: ${{ github.event.inputs.weekly_report || 'false' }}
+          TEST_PUSH: ${{ github.event.inputs.test_push || 'false' }}
+        run: python monitor.py
+
+      - name: Commit paper trading state & history
+        run: |
+          git config user.name "trade-radar-bot"
+          git config user.email "trade-radar-bot@users.noreply.github.com"
+          git add data/
+          git diff --staged --quiet || (git commit -m "chore: update paper portfolio and trades [skip ci]" && git push)
