@@ -1,0 +1,62 @@
+{
+  "accounts": {
+    "a_share": {
+      "initial_capital": 300000.0,
+      "currency": "CNY",
+      "risk_per_trade_pct": 1.5,
+      "max_positions": 5,
+      "max_single_weight_pct": 35.0,
+      "buy_fee_rate": 0.00025,
+      "sell_fee_rate": 0.00075
+    },
+    "okx": {
+      "initial_capital": 7500.0,
+      "currency": "USDT",
+      "risk_per_trade_pct": 1.5,
+      "max_positions_us_stock": 5,
+      "max_positions_crypto": 5,
+      "max_total_margin_pct": 85.0,
+      "max_leverage": 5,
+      "allow_short": true,
+      "fee_rate": 0.0005
+    }
+  },
+  "core_watchlist": {
+    "a_share": [
+      { "code": "002281", "name": "光迅科技", "asset_type": "stock" },
+      { "code": "301165", "name": "锐捷网络", "asset_type": "stock" },
+      { "code": "588000", "name": "科创50ETF", "asset_type": "etf" }
+    ],
+    "okx_us_stock": ["NVDA", "MU", "SNDK", "ANT"],
+    "okx_crypto": ["BTC", "ETH"]
+  },
+  "hot_scan": {
+    "a_share_etf_top_n": 8,
+    "a_share_etf_min_turnover_cny": 100000000,
+    "okx_crypto_vol_rank_limit": 40,
+    "okx_crypto_top_movers": 8,
+    "okx_us_stock_full_scan": true,
+    "okx_us_stock_known_prefixes": [
+      "NVDA", "MU", "SNDK", "ANT", "AAPL", "TSLA", "MSFT", "GOOGL", "META",
+      "AMZN", "AMD", "NFLX", "COIN", "MSTR", "QQQ", "SPY", "PLTR", "AVGO"
+    ]
+  },
+  "strategy": {
+    "ema_fast": 10,
+    "ema_mid": 20,
+    "breakout_len": 20,
+    "vol_len": 20,
+    "pullback_vol_mult": 1.2,
+    "breakout_vol_mult": 1.5,
+    "rsi_len": 14,
+    "atr_len": 14,
+    "hard_stop_atr_mult": 1.5,
+    "trail_atr_mult": 2.0,
+    "min_rr_ratio": 1.5,
+    "max_hold_hours_okx": 72,
+    "max_hold_days_a_share": 3,
+    "fishtail_rsi_high": 78.0,
+    "fishtail_rsi_low": 22.0,
+    "fishtail_ema_atr_dist": 2.5
+  }
+}
