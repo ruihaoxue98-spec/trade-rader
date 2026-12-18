@@ -7,7 +7,8 @@
       "max_positions": 5,
       "max_single_weight_pct": 35.0,
       "buy_fee_rate": 0.00025,
-      "sell_fee_rate": 0.00075
+      "sell_fee_rate_stock": 0.00075,
+      "sell_fee_rate_etf": 0.00025
     },
     "okx": {
       "initial_capital": 7500.0,
@@ -15,6 +16,7 @@
       "risk_per_trade_pct": 1.5,
       "max_positions_us_stock": 5,
       "max_positions_crypto": 5,
+      "max_single_margin_pct": 20.0,
       "max_total_margin_pct": 85.0,
       "max_leverage": 5,
       "allow_short": true,
@@ -52,11 +54,15 @@
     "atr_len": 14,
     "hard_stop_atr_mult": 1.5,
     "trail_atr_mult": 2.0,
+    "min_stop_pct_okx_us_stock": 0.8,
+    "max_entry_slippage_pct": 1.5,
     "min_rr_ratio": 1.5,
-    "max_hold_hours_okx": 72,
-    "max_hold_days_a_share": 3,
+    "max_hold_hours_crypto": 72,
+    "max_hold_trading_days_stock": 3,
     "fishtail_rsi_high": 78.0,
     "fishtail_rsi_low": 22.0,
-    "fishtail_ema_atr_dist": 2.5
+    "fishtail_ema_atr_dist": 2.5,
+    "enable_macro_short_filter": true,
+    "us_stock_entry_window_ny": ["09:45", "15:30"]
   }
 }
