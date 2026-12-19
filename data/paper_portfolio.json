@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T05:28:37.139144+08:00",
+  "updated_at": "2026-12-20T05:59:00.076681+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -40,7 +40,7 @@
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T01:03:57.264272+08:00",
         "entry_price": 392.51,
-        "last_price": 390.42,
+        "last_price": 390.28,
         "extreme_price": 392.51,
         "init_stop": 386.904563291715,
         "trail_stop": 386.904563291715,
@@ -49,7 +49,7 @@
         "notional": 798.48,
         "margin_used": 159.7,
         "leverage": 5.0,
-        "unrealized_pnl": -4.25,
+        "unrealized_pnl": -4.54,
         "entry_rr": 2.0,
         "last_checked_ts": 1797710400000,
         "asset_type": "perp"
@@ -63,7 +63,7 @@
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
         "last_checked_ts": 1797710400000,
         "entry_price": 510.27,
-        "last_price": 512.13,
+        "last_price": 511.94,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -72,7 +72,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": 21.01,
+        "unrealized_pnl": 18.86,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -84,7 +84,7 @@
         "entry_time": "2026-12-19T10:34:43.281037+08:00",
         "last_checked_ts": 1797710400000,
         "entry_price": 46910.8,
-        "last_price": 47188.5,
+        "last_price": 47193.8,
         "extreme_price": 47358.7,
         "init_stop": 46022.5898942142,
         "trail_stop": 46022.5898942142,
@@ -93,7 +93,7 @@
         "notional": 6327.48,
         "margin_used": 1265.5,
         "leverage": 5.0,
-        "unrealized_pnl": 37.46,
+        "unrealized_pnl": 38.17,
         "entry_rr": 2.0
       }
     }
