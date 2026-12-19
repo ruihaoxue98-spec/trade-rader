@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T02:27:39.430538+08:00",
+  "updated_at": "2026-12-20T03:13:20.197502+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -9,8 +9,8 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 3175.08,
-    "realized_pnl": 253.97,
+    "cash": 4486.69,
+    "realized_pnl": 306.96,
     "positions": {
       "QQQ-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -19,18 +19,18 @@
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-18T23:11:38.602685+08:00",
         "entry_price": 667.26,
-        "last_price": 679.67,
+        "last_price": 679.46,
         "extreme_price": 681.26,
         "init_stop": 663.3683850933462,
-        "trail_stop": 678.7151017590528,
+        "trail_stop": 678.8552482577217,
         "init_risk": 3.8916149066537855,
         "be_moved": true,
         "notional": 3712.41,
         "margin_used": 742.48,
         "leverage": 5.0,
-        "unrealized_pnl": 69.05,
+        "unrealized_pnl": 67.88,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797699600000,
+        "last_checked_ts": 1797703200000,
         "asset_type": "perp"
       },
       "AVGO-USDT-SWAP": {
@@ -40,7 +40,7 @@
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T01:03:57.264272+08:00",
         "entry_price": 392.51,
-        "last_price": 389.81,
+        "last_price": 389.52,
         "extreme_price": 392.51,
         "init_stop": 386.904563291715,
         "trail_stop": 386.904563291715,
@@ -49,31 +49,10 @@
         "notional": 798.48,
         "margin_used": 159.7,
         "leverage": 5.0,
-        "unrealized_pnl": -5.49,
+        "unrealized_pnl": -6.08,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797699600000,
+        "last_checked_ts": 1797703200000,
         "asset_type": "perp"
-      },
-      "NVDA-USDT-SWAP": {
-        "market": "okx_us_stock",
-        "name": "NVDA",
-        "asset_type": "perp",
-        "side": "long",
-        "entry_tag": "买点A-顺势回踩",
-        "entry_time": "2026-12-19T01:58:01.981285+08:00",
-        "last_checked_ts": 1797699600000,
-        "entry_price": 139.05,
-        "last_price": 140.61,
-        "extreme_price": 141.78,
-        "init_stop": 136.48183076347038,
-        "trail_stop": 140.38229131995357,
-        "init_risk": 2.568169236529627,
-        "be_moved": true,
-        "notional": 6293.12,
-        "margin_used": 1258.62,
-        "leverage": 5.0,
-        "unrealized_pnl": 70.6,
-        "entry_rr": 2.0
       },
       "AMD-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -82,9 +61,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797699600000,
+        "last_checked_ts": 1797703200000,
         "entry_price": 510.27,
-        "last_price": 511.45,
+        "last_price": 511.29,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -93,7 +72,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": 13.33,
+        "unrealized_pnl": 11.52,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -103,9 +82,9 @@
         "side": "long",
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T10:34:43.281037+08:00",
-        "last_checked_ts": 1797699600000,
+        "last_checked_ts": 1797703200000,
         "entry_price": 46910.8,
-        "last_price": 46717.1,
+        "last_price": 46904.0,
         "extreme_price": 47358.7,
         "init_stop": 46022.5898942142,
         "trail_stop": 46022.5898942142,
@@ -114,7 +93,7 @@
         "notional": 6327.48,
         "margin_used": 1265.5,
         "leverage": 5.0,
-        "unrealized_pnl": -26.13,
+        "unrealized_pnl": -0.92,
         "entry_rr": 2.0
       }
     }
