@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T12:57:51.202762+08:00",
+  "updated_at": "2026-12-20T13:29:09.806251+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -30,7 +30,7 @@
         "leverage": 5.0,
         "unrealized_pnl": -6.27,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797735600000,
+        "last_checked_ts": 1797739200000,
         "asset_type": "perp"
       },
       "AMD-USDT-SWAP": {
@@ -40,9 +40,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797735600000,
+        "last_checked_ts": 1797739200000,
         "entry_price": 510.27,
-        "last_price": 510.7,
+        "last_price": 510.77,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -51,7 +51,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": 4.86,
+        "unrealized_pnl": 5.65,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -61,9 +61,9 @@
         "side": "long",
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T10:34:43.281037+08:00",
-        "last_checked_ts": 1797735600000,
+        "last_checked_ts": 1797739200000,
         "entry_price": 46910.8,
-        "last_price": 46379.4,
+        "last_price": 46322.3,
         "extreme_price": 47358.7,
         "init_stop": 46022.5898942142,
         "trail_stop": 46022.5898942142,
@@ -72,7 +72,7 @@
         "notional": 6327.48,
         "margin_used": 1265.5,
         "leverage": 5.0,
-        "unrealized_pnl": -71.68,
+        "unrealized_pnl": -79.38,
         "entry_rr": 2.0
       }
     }
