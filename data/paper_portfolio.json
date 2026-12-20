@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T11:33:44.728768+08:00",
+  "updated_at": "2026-12-20T12:19:27.519738+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -19,7 +19,7 @@
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T01:03:57.264272+08:00",
         "entry_price": 392.51,
-        "last_price": 389.56,
+        "last_price": 389.27,
         "extreme_price": 392.51,
         "init_stop": 386.904563291715,
         "trail_stop": 386.904563291715,
@@ -28,9 +28,9 @@
         "notional": 798.48,
         "margin_used": 159.7,
         "leverage": 5.0,
-        "unrealized_pnl": -6.0,
+        "unrealized_pnl": -6.59,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797732000000,
+        "last_checked_ts": 1797735600000,
         "asset_type": "perp"
       },
       "AMD-USDT-SWAP": {
@@ -40,9 +40,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797732000000,
+        "last_checked_ts": 1797735600000,
         "entry_price": 510.27,
-        "last_price": 510.74,
+        "last_price": 510.68,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -51,7 +51,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": 5.31,
+        "unrealized_pnl": 4.63,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -61,9 +61,9 @@
         "side": "long",
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T10:34:43.281037+08:00",
-        "last_checked_ts": 1797732000000,
+        "last_checked_ts": 1797735600000,
         "entry_price": 46910.8,
-        "last_price": 46491.0,
+        "last_price": 46389.9,
         "extreme_price": 47358.7,
         "init_stop": 46022.5898942142,
         "trail_stop": 46022.5898942142,
@@ -72,7 +72,7 @@
         "notional": 6327.48,
         "margin_used": 1265.5,
         "leverage": 5.0,
-        "unrealized_pnl": -56.62,
+        "unrealized_pnl": -70.26,
         "entry_rr": 2.0
       }
     }
