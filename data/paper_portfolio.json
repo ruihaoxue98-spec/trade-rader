@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T19:38:34.242708+08:00",
+  "updated_at": "2026-12-20T20:07:02.655896+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -19,7 +19,7 @@
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T01:03:57.264272+08:00",
         "entry_price": 392.51,
-        "last_price": 388.95,
+        "last_price": 388.72,
         "extreme_price": 392.51,
         "init_stop": 386.904563291715,
         "trail_stop": 386.904563291715,
@@ -28,9 +28,9 @@
         "notional": 798.48,
         "margin_used": 159.7,
         "leverage": 5.0,
-        "unrealized_pnl": -7.24,
+        "unrealized_pnl": -7.71,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797760800000,
+        "last_checked_ts": 1797764400000,
         "asset_type": "perp"
       },
       "AMD-USDT-SWAP": {
@@ -40,9 +40,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797760800000,
+        "last_checked_ts": 1797764400000,
         "entry_price": 510.27,
-        "last_price": 508.27,
+        "last_price": 507.38,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -51,7 +51,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": -22.59,
+        "unrealized_pnl": -32.64,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -61,9 +61,9 @@
         "side": "long",
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T10:34:43.281037+08:00",
-        "last_checked_ts": 1797760800000,
+        "last_checked_ts": 1797764400000,
         "entry_price": 46910.8,
-        "last_price": 46502.0,
+        "last_price": 46526.7,
         "extreme_price": 47358.7,
         "init_stop": 46022.5898942142,
         "trail_stop": 46022.5898942142,
@@ -72,7 +72,7 @@
         "notional": 6327.48,
         "margin_used": 1265.5,
         "leverage": 5.0,
-        "unrealized_pnl": -55.14,
+        "unrealized_pnl": -51.81,
         "entry_rr": 2.0
       }
     }
@@ -82,6 +82,6 @@
     "AMD-USDT-SWAP": "1797609600000.0",
     "BTC-USDT-SWAP": "1797642000000.0"
   },
-  "last_weekly_report_week": "",
+  "last_weekly_report_week": "2026-W51",
   "pending_trades": []
 }
