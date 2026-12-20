@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-20T22:33:53.788309+08:00",
+  "updated_at": "2026-12-20T23:18:24.640792+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -9,8 +9,8 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 5291.61,
-    "realized_pnl": 369.4,
+    "cash": 6430.98,
+    "realized_pnl": 243.27,
     "positions": {
       "AVGO-USDT-SWAP": {
         "market": "okx_us_stock",
@@ -19,7 +19,7 @@
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-19T01:03:57.264272+08:00",
         "entry_price": 392.51,
-        "last_price": 388.99,
+        "last_price": 389.42,
         "extreme_price": 392.51,
         "init_stop": 386.904563291715,
         "trail_stop": 386.904563291715,
@@ -28,9 +28,9 @@
         "notional": 798.48,
         "margin_used": 159.7,
         "leverage": 5.0,
-        "unrealized_pnl": -7.16,
+        "unrealized_pnl": -6.29,
         "entry_rr": 2.0,
-        "last_checked_ts": 1797771600000,
+        "last_checked_ts": 1797775200000,
         "asset_type": "perp"
       },
       "AMD-USDT-SWAP": {
@@ -40,9 +40,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797771600000,
+        "last_checked_ts": 1797775200000,
         "entry_price": 510.27,
-        "last_price": 507.87,
+        "last_price": 508.1,
         "extreme_price": 515.3,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -51,28 +51,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": -27.11,
-        "entry_rr": 2.0
-      },
-      "BTC-USDT-SWAP": {
-        "market": "okx_crypto",
-        "name": "BTC",
-        "asset_type": "perp",
-        "side": "long",
-        "entry_tag": "买点B-放量突破",
-        "entry_time": "2026-12-19T10:34:43.281037+08:00",
-        "last_checked_ts": 1797771600000,
-        "entry_price": 46910.8,
-        "last_price": 46333.6,
-        "extreme_price": 47358.7,
-        "init_stop": 46022.5898942142,
-        "trail_stop": 46022.5898942142,
-        "init_risk": 888.2101057858017,
-        "be_moved": false,
-        "notional": 6327.48,
-        "margin_used": 1265.5,
-        "leverage": 5.0,
-        "unrealized_pnl": -77.85,
+        "unrealized_pnl": -24.51,
         "entry_rr": 2.0
       }
     }
