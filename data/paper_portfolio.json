@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-22T05:20:44.981257+08:00",
+  "updated_at": "2026-12-22T05:25:55.516933+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -21,7 +21,7 @@
         "entry_time": "2026-12-21T17:00:57.111087+08:00",
         "last_checked_ts": 1797883200000,
         "entry_price": 45352.2,
-        "last_price": 44902.4,
+        "last_price": 44856.0,
         "extreme_price": 44571.1,
         "init_stop": 46013.741931231554,
         "trail_stop": 45284.1717,
@@ -30,7 +30,7 @@
         "notional": 7777.91,
         "margin_used": 1555.58,
         "leverage": 5.0,
-        "unrealized_pnl": 77.14,
+        "unrealized_pnl": 85.1,
         "entry_rr": 2.0
       },
       "COIN-USDT-SWAP": {
@@ -42,7 +42,7 @@
         "entry_time": "2026-12-22T00:01:03.041682+08:00",
         "last_checked_ts": 1797883200000,
         "entry_price": 97.87,
-        "last_price": 97.32,
+        "last_price": 97.19,
         "extreme_price": 98.44,
         "init_stop": 96.20160501499876,
         "trail_stop": 96.20160501499876,
@@ -51,7 +51,7 @@
         "notional": 6556.8,
         "margin_used": 1311.36,
         "leverage": 5.0,
-        "unrealized_pnl": -36.85,
+        "unrealized_pnl": -45.56,
         "entry_rr": 2.0
       }
     }
