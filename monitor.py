@@ -635,6 +635,226 @@ def is_a_share_entry_time() -> bool:
     return (935 <= hm <= 1125) or (1305 <= hm <= 1455)
 
 
+A_SHARE_HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Referer": "https://finance.sina.com.cn/",
+}
+
+
+def a_share_prefix(code: str) -> str:
+    """将 6 位 A 股/ETF 代码转为腾讯/新浪带交易所前缀格式（sh/sz/bj）。"""
+    c = re.sub(r"\D", "", str(code)).zfill(6)
+    if c.startswith(("5", "6", "9")) and not c.startswith("92"):
+        return f"sh{c}"
+    if c.startswith(("4", "8", "92")):
+        return f"bj{c}"
+    return f"sz{c}"
+
+
+def _parse_a_share_ts_ms(ts_series: pd.Series) -> pd.Series:
+    """兼容 YYYYMMDDHHMM（腾讯）与 YYYY-MM-DD HH:MM:SS（新浪/东财），转为东八区毫秒时间戳。"""
+    def _norm(val: Any) -> str:
+        s = str(val).strip()
+        if len(s) == 12 and s.isdigit():
+            return f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}:00"
+        return s
+
+    cleaned = ts_series.map(_norm)
+    ts_parsed = pd.to_datetime(cleaned, errors="coerce")
+    ts_localized = ts_parsed.dt.tz_localize(BJ_TZ, nonexistent="shift_forward", ambiguous="NaT")
+    return ts_localized.map(lambda x: int(x.timestamp() * 1000) if pd.notna(x) else np.nan)
+
+
+def _fetch_a_share_tencent(code: str) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]:
+    """主数据源：腾讯财经零鉴权 JSON 接口（GitHub Actions 海外节点稳定不封 IP）。"""
+    sym = a_share_prefix(code)
+    # 1) 前复权日线（字段顺序：[日期, 开盘, 收盘, 最高, 最低, 成交量]）
+    d_url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,140,qfq"
+    r_d = requests.get(d_url, headers=A_SHARE_HTTP_HEADERS, timeout=12)
+    r_d.raise_for_status()
+    j_d = r_d.json()
+    node_d = (j_d.get("data") or {}).get(sym) or {}
+    d_rows = node_d.get("qfqday") or node_d.get("day") or []
+    if len(d_rows) < 35:
+        return None, None
+
+    df_daily = pd.DataFrame(
+        [
+            {
+                "ts": str(row[0])[:10],
+                "open": float(row[1]),
+                "close": float(row[2]),
+                "high": float(row[3]),
+                "low": float(row[4]),
+                "volume": float(row[5]),
+            }
+            for row in d_rows
+            if len(row) >= 6
+        ]
+    ).dropna().reset_index(drop=True)
+
+    # 2) 60 分钟 K 线（字段顺序：[YYYYMMDDHHMM, 开盘, 收盘, 最高, 最低, 成交量]）
+    m_rows = []
+    for host in ("https://ifzq.gtimg.cn", "https://web.ifzq.gtimg.cn"):
+        try:
+            m_url = f"{host}/appstock/app/kline/mkline?param={sym},m60,,120"
+            r_m = requests.get(m_url, headers=A_SHARE_HTTP_HEADERS, timeout=12)
+            r_m.raise_for_status()
+            j_m = r_m.json()
+            node_m = (j_m.get("data") or {}).get(sym) or {}
+            m_rows = node_m.get("m60") or []
+            if len(m_rows) >= 35:
+                break
+        except Exception:
+            continue
+
+    if len(m_rows) < 35:
+        return None, None
+
+    raw_m = pd.DataFrame(
+        [
+            {
+                "ts_str": str(row[0]),
+                "open": float(row[1]),
+                "close": float(row[2]),
+                "high": float(row[3]),
+                "low": float(row[4]),
+                "volume": float(row[5]),
+            }
+            for row in m_rows
+            if len(row) >= 6
+        ]
+    )
+    raw_m["ts"] = _parse_a_share_ts_ms(raw_m["ts_str"])
+    df_60m = raw_m[["ts", "ts_str", "open", "high", "low", "close", "volume"]].tail(120).dropna().reset_index(drop=True)
+    if len(df_daily) < 35 or len(df_60m) < 35:
+        return None, None
+    return df_daily, df_60m
+
+
+def _fetch_a_share_sina(code: str) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]:
+    """备用数据源 #1：新浪财经公开 JSON K 线接口（日线 scale=240 + 60m scale=60）。"""
+    sym = a_share_prefix(code)
+    base_url = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
+    r_d = requests.get(base_url, params={"symbol": sym, "scale": "240", "ma": "no", "datalen": "140"}, headers=A_SHARE_HTTP_HEADERS, timeout=12)
+    r_d.raise_for_status()
+    d_json = r_d.json()
+    if not isinstance(d_json, list) or len(d_json) < 35:
+        return None, None
+
+    r_m = requests.get(base_url, params={"symbol": sym, "scale": "60", "ma": "no", "datalen": "120"}, headers=A_SHARE_HTTP_HEADERS, timeout=12)
+    r_m.raise_for_status()
+    m_json = r_m.json()
+    if not isinstance(m_json, list) or len(m_json) < 35:
+        return None, None
+
+    df_daily = pd.DataFrame(
+        [
+            {
+                "ts": str(item["day"])[:10],
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item["volume"]),
+            }
+            for item in d_json
+        ]
+    ).dropna().reset_index(drop=True)
+
+    raw_m = pd.DataFrame(
+        [
+            {
+                "ts_str": str(item["day"]),
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item["volume"]),
+            }
+            for item in m_json
+        ]
+    )
+    raw_m["ts"] = _parse_a_share_ts_ms(raw_m["ts_str"])
+    df_60m = raw_m[["ts", "ts_str", "open", "high", "low", "close", "volume"]].tail(120).dropna().reset_index(drop=True)
+    if len(df_daily) < 35 or len(df_60m) < 35:
+        return None, None
+    return df_daily, df_60m
+
+
+def _fetch_a_share_eastmoney(code: str, asset_type: str) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]:
+    """备用数据源 #2：东方财富（兼容 akshare >= 1.20.46 的 stock_zh_a_hist_em 更名）。"""
+    import akshare as ak
+    start_date = (now_bj() - timedelta(days=140)).strftime("%Y%m%d")
+    end_date = now_bj().strftime("%Y%m%d")
+
+    if asset_type == "etf":
+        d_raw = run_with_timeout(ak.fund_etf_hist_em, symbol=code, period="daily", start_date=start_date, end_date=end_date, adjust="qfq", timeout=15)
+        m_raw = run_with_timeout(ak.fund_etf_hist_min_em, symbol=code, period="60", adjust="qfq", timeout=15)
+    else:
+        hist_fn = getattr(ak, "stock_zh_a_hist_em", None) or getattr(ak, "stock_zh_a_hist")
+        d_raw = run_with_timeout(hist_fn, symbol=code, period="daily", start_date=start_date, end_date=end_date, adjust="qfq", timeout=15)
+        m_raw = run_with_timeout(ak.stock_zh_a_hist_min_em, symbol=code, period="60", adjust="qfq", timeout=15)
+
+    if d_raw is None or len(d_raw) < 35 or m_raw is None or len(m_raw) < 35:
+        return None, None
+
+    df_daily = pd.DataFrame({
+        "ts": d_raw["日期"].astype(str).str[:10],
+        "open": pd.to_numeric(d_raw["开盘"]), "high": pd.to_numeric(d_raw["最高"]),
+        "low": pd.to_numeric(d_raw["最低"]), "close": pd.to_numeric(d_raw["收盘"]),
+        "volume": pd.to_numeric(d_raw["成交量"]),
+    }).dropna().reset_index(drop=True)
+
+    df_60m = pd.DataFrame({
+        "ts": _parse_a_share_ts_ms(m_raw["时间"]),
+        "ts_str": m_raw["时间"].astype(str),
+        "open": pd.to_numeric(m_raw["开盘"]), "high": pd.to_numeric(m_raw["最高"]),
+        "low": pd.to_numeric(m_raw["最低"]), "close": pd.to_numeric(m_raw["收盘"]),
+        "volume": pd.to_numeric(m_raw["成交量"]),
+    }).tail(120).dropna().reset_index(drop=True)
+
+    if len(df_daily) < 35 or len(df_60m) < 35:
+        return None, None
+    return df_daily, df_60m
+
+
+def _filter_hot_etfs(etf_df: pd.DataFrame, cfg: Dict[str, Any], targets: Dict[str, Dict[str, str]]) -> int:
+    """从全市场 ETF 行情表筛选热点 ETF 并合并进 targets，返回新增数量。"""
+    if etf_df is None or etf_df.empty:
+        return 0
+    df = etf_df.copy()
+    if "成交额" not in df.columns or "代码" not in df.columns or "名称" not in df.columns:
+        return 0
+    df["成交额"] = pd.to_numeric(df["成交额"], errors="coerce").fillna(0)
+    if "涨跌幅" in df.columns:
+        df["涨跌幅"] = pd.to_numeric(df["涨跌幅"].astype(str).str.replace("%", "", regex=False), errors="coerce").fillna(0)
+    elif "最新价" in df.columns and "昨收" in df.columns:
+        last_p = pd.to_numeric(df["最新价"], errors="coerce")
+        prev_c = pd.to_numeric(df["昨收"], errors="coerce")
+        df["涨跌幅"] = ((last_p - prev_c) / prev_c * 100.0).fillna(0)
+    else:
+        return 0
+
+    min_turn = cfg["hot_scan"]["a_share_etf_min_turnover_cny"]
+    hot = df[
+        (df["成交额"] >= min_turn)
+        & (df["涨跌幅"] >= 1.2)
+        & (~df["名称"].astype(str).str.contains("债|货币|添益|日利|银华日|国债", na=False))
+    ].sort_values(by="涨跌幅", ascending=False).head(cfg["hot_scan"]["a_share_etf_top_n"])
+
+    added = 0
+    for _, row in hot.iterrows():
+        code = re.sub(r"\D", "", str(row["代码"])).zfill(6)
+        if len(code) == 6 and code not in targets:
+            targets[code] = {
+                "code": code, "name": str(row["名称"]), "asset_type": "etf",
+                "source_tag": f"全市场热点ETF(今日+{row['涨跌幅']:.1f}%)",
+            }
+            added += 1
+    return added
+
+
 def discover_a_share_targets(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
     targets: Dict[str, Dict[str, str]] = {}
     for item in cfg["core_watchlist"]["a_share"]:
@@ -642,85 +862,70 @@ def discover_a_share_targets(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
             "code": item["code"], "name": item["name"],
             "asset_type": item["asset_type"], "source_tag": "核心自选",
         }
+
+    # 主源：新浪财经全市场 ETF（GitHub Actions 海外节点稳定）；备用：东方财富
+    scan_ok = False
     try:
         import akshare as ak
-        etf_df = run_with_timeout(ak.fund_etf_spot_em, timeout=20)
+        etf_df = run_with_timeout(ak.fund_etf_category_sina, symbol="ETF基金", timeout=20)
         if etf_df is not None and not etf_df.empty:
-            etf_df = etf_df.copy()
-            etf_df["成交额"] = pd.to_numeric(etf_df["成交额"], errors="coerce").fillna(0)
-            etf_df["涨跌幅"] = pd.to_numeric(etf_df["涨跌幅"], errors="coerce").fillna(0)
-            min_turn = cfg["hot_scan"]["a_share_etf_min_turnover_cny"]
-            hot = etf_df[
-                (etf_df["成交额"] >= min_turn)
-                & (etf_df["涨跌幅"] >= 1.2)
-                & (~etf_df["名称"].str.contains("债|货币|添益|日利|银华日|国债", na=False))
-            ].sort_values(by="涨跌幅", ascending=False).head(cfg["hot_scan"]["a_share_etf_top_n"])
-            for _, row in hot.iterrows():
-                code = str(row["代码"]).zfill(6)
-                if code not in targets:
-                    targets[code] = {
-                        "code": code, "name": str(row["名称"]), "asset_type": "etf",
-                        "source_tag": f"全市场热点ETF(今日+{row['涨跌幅']:.1f}%)",
-                    }
+            added = _filter_hot_etfs(etf_df, cfg, targets)
+            print(f"[A股热点ETF扫描] 新浪财经成功，新增热点 ETF {added} 只")
+            scan_ok = True
     except Exception as exc:
-        print(f"[A-Share ETF Scan Warning] {exc}")
+        print(f"[A-Share ETF Scan Sina Warning] {exc}")
+
+    if not scan_ok:
+        try:
+            import akshare as ak
+            etf_df = run_with_timeout(ak.fund_etf_spot_em, timeout=15)
+            if etf_df is not None and not etf_df.empty:
+                added = _filter_hot_etfs(etf_df, cfg, targets)
+                print(f"[A股热点ETF扫描] 东方财富备用源成功，新增热点 ETF {added} 只")
+        except Exception as exc:
+            print(f"[A-Share ETF Scan EM Warning] {exc}")
+
     return list(targets.values())
 
 
 def fetch_a_share_klines(code: str, asset_type: str) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]:
     """
-    拉取 A 股日线 + 60m K 线：
+    多源容灾拉取 A 股日线 + 60m K 线（优先级：腾讯财经 -> 新浪财经 -> 东方财富）：
     - 若 60m 失败，直接返回 (None, None)，绝不静默回退日线污染 ATR 与入场价；
-    - 校验最新日线日期是否为今日（除非 FORCE_ASHARE=true），防止法定节假日休市日对着旧 K 线开仓。
+    - 校验最新日线日期距今 <= 5 个自然日（除非 FORCE_ASHARE=true），防止停牌股误扫。
     """
-    try:
-        import akshare as ak
-        today_str = now_bj().strftime("%Y-%m-%d")
-        start_date = (now_bj() - timedelta(days=140)).strftime("%Y%m%d")
-        end_date = now_bj().strftime("%Y%m%d")
+    df_daily, df_60m = None, None
+    errors: List[str] = []
 
-        if asset_type == "etf":
-            d_raw = run_with_timeout(ak.fund_etf_hist_em, symbol=code, period="daily", start_date=start_date, end_date=end_date, adjust="qfq", timeout=20)
-            m_raw = run_with_timeout(ak.fund_etf_hist_min_em, symbol=code, period="60", adjust="qfq", timeout=20)
-        else:
-            d_raw = run_with_timeout(ak.stock_zh_a_hist, symbol=code, period="daily", start_date=start_date, end_date=end_date, adjust="qfq", timeout=20)
-            m_raw = run_with_timeout(ak.stock_zh_a_hist_min_em, symbol=code, period="60", adjust="qfq", timeout=20)
-
-        if d_raw is None or len(d_raw) < 35 or m_raw is None or len(m_raw) < 35:
-            return None, None
-
-        # 停牌/过期校验（法定节假日已由 CN_HOLIDAYS 拦截，此处允许盘中接口未含当日未收盘日线的情况，最多容忍 5 个自然日）
-        latest_date = str(d_raw["日期"].iloc[-1])[:10]
+    for src_name, fetcher in (
+        ("腾讯", lambda: _fetch_a_share_tencent(code)),
+        ("新浪", lambda: _fetch_a_share_sina(code)),
+        ("东财", lambda: _fetch_a_share_eastmoney(code, asset_type)),
+    ):
         try:
-            gap_days = (now_bj().date() - datetime.strptime(latest_date, "%Y-%m-%d").date()).days
-        except Exception:
-            gap_days = 0
-        if os.environ.get("FORCE_ASHARE", "false").lower() != "true" and gap_days > 5:
-            print(f"[A-Share Stale/Halted Skip] {code} 最新日线为 {latest_date}（距今 {gap_days} 天），疑似停牌，跳过")
-            return None, None
+            d, m = fetcher()
+            if d is not None and m is not None and len(d) >= 35 and len(m) >= 35:
+                df_daily, df_60m = d, m
+                break
+            errors.append(f"{src_name}:数据不足")
+        except Exception as exc:
+            errors.append(f"{src_name}:{exc}")
 
-        df_daily = pd.DataFrame({
-            "ts": d_raw["日期"].astype(str),
-            "open": pd.to_numeric(d_raw["开盘"]), "high": pd.to_numeric(d_raw["最高"]),
-            "low": pd.to_numeric(d_raw["最低"]), "close": pd.to_numeric(d_raw["收盘"]),
-            "volume": pd.to_numeric(d_raw["成交量"]),
-        }).dropna().reset_index(drop=True)
-
-        ts_parsed = pd.to_datetime(m_raw["时间"], errors="coerce")
-        ts_localized = ts_parsed.dt.tz_localize(BJ_TZ, nonexistent="shift_forward", ambiguous="NaT")
-        ts_ms = ts_localized.map(lambda x: int(x.timestamp() * 1000) if pd.notna(x) else np.nan)
-        df_60m = pd.DataFrame({
-            "ts": ts_ms,
-            "ts_str": m_raw["时间"].astype(str),
-            "open": pd.to_numeric(m_raw["开盘"]), "high": pd.to_numeric(m_raw["最高"]),
-            "low": pd.to_numeric(m_raw["最低"]), "close": pd.to_numeric(m_raw["收盘"]),
-            "volume": pd.to_numeric(m_raw["成交量"]),
-        }).tail(120).dropna().reset_index(drop=True)
-
-        return df_daily, df_60m
-    except Exception as exc:
-        print(f"[A-Share Kline Warning] {code}: {exc}")
+    if df_daily is None or df_60m is None:
+        print(f"[A-Share Kline Warning] {code} 三源均失败: {' | '.join(errors)}")
         return None, None
+
+    # 停牌/过期校验（法定节假日已由 CN_HOLIDAYS 拦截，此处允许盘中接口未含当日未收盘日线的情况，最多容忍 5 个自然日）
+    latest_date = str(df_daily["ts"].iloc[-1])[:10]
+    try:
+        gap_days = (now_bj().date() - datetime.strptime(latest_date, "%Y-%m-%d").date()).days
+    except Exception:
+        gap_days = 0
+    if os.environ.get("FORCE_ASHARE", "false").lower() != "true" and gap_days > 5:
+        print(f"[A-Share Stale/Halted Skip] {code} 最新日线为 {latest_date}（距今 {gap_days} 天），疑似停牌，跳过")
+        return None, None
+
+    return df_daily, df_60m
 
 
 # ==================== 模拟盘账本与仓位计算 ====================
@@ -1302,6 +1507,8 @@ def main() -> None:
                 traceback.print_exc()
             time.sleep(0.2)
 
+        a_ok_cnt = 0
+        a_sig_cnt = 0
         for item in a_targets:
             if not is_a_share_entry_time():
                 print("[A股开仓窗口已关闭] 跳过剩余新开仓扫描。")
@@ -1312,8 +1519,10 @@ def main() -> None:
             try:
                 df_daily, df_ltf = fetch_a_share_klines(code_sym, item["asset_type"])
                 if df_daily is not None and df_ltf is not None:
+                    a_ok_cnt += 1
                     sig = evaluate_entry_signal(df_ltf, df_daily, False, cfg)
                     if sig:
+                        a_sig_cnt += 1
                         open_paper_position(
                             portfolio, "a_share", "a_share", code_sym, item["name"],
                             item["source_tag"], sig, cfg, asset_type=item["asset_type"]
@@ -1321,6 +1530,7 @@ def main() -> None:
             except Exception as exc:
                 print(f"[A股扫描异常跳过] {code_sym}: {exc}")
             time.sleep(0.2)
+        print(f"[A股扫描汇总] 目标 {len(a_targets)} 只｜成功拉取 {a_ok_cnt} 只｜触发信号 {a_sig_cnt} 只")
     else:
         print("[2/2] 当前非 A 股交易时段，跳过 A 股扫描。")
 
