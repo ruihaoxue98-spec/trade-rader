@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-21T23:05:52.281675+08:00",
+  "updated_at": "2026-12-21T23:11:13.206045+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -21,7 +21,7 @@
         "entry_time": "2026-12-21T17:00:57.111087+08:00",
         "last_checked_ts": 1797861600000,
         "entry_price": 45352.2,
-        "last_price": 45103.5,
+        "last_price": 45124.6,
         "extreme_price": 44696.5,
         "init_stop": 46013.741931231554,
         "trail_stop": 46013.741931231554,
@@ -30,7 +30,7 @@
         "notional": 7777.91,
         "margin_used": 1555.58,
         "leverage": 5.0,
-        "unrealized_pnl": 42.65,
+        "unrealized_pnl": 39.03,
         "entry_rr": 2.0
       },
       "AVGO-USDT-SWAP": {
@@ -42,7 +42,7 @@
         "entry_time": "2026-12-21T23:00:59.561011+08:00",
         "last_checked_ts": 1797865259561,
         "entry_price": 395.0,
-        "last_price": 394.07,
+        "last_price": 393.14,
         "extreme_price": 395.0,
         "init_stop": 390.7618139756974,
         "trail_stop": 390.7618139756974,
@@ -51,7 +51,7 @@
         "notional": 7641.23,
         "margin_used": 1528.25,
         "leverage": 5.0,
-        "unrealized_pnl": -17.99,
+        "unrealized_pnl": -35.98,
         "entry_rr": 1.91
       },
       "META-USDT-SWAP": {
@@ -63,7 +63,7 @@
         "entry_time": "2026-12-21T23:01:01.153805+08:00",
         "last_checked_ts": 1797865261153,
         "entry_price": 736.94,
-        "last_price": 733.6,
+        "last_price": 732.61,
         "extreme_price": 736.94,
         "init_stop": 731.04448,
         "trail_stop": 731.04448,
@@ -72,7 +72,7 @@
         "notional": 7641.23,
         "margin_used": 1528.25,
         "leverage": 5.0,
-        "unrealized_pnl": -34.63,
+        "unrealized_pnl": -44.9,
         "entry_rr": 1.85
       },
       "PLTR-USDT-SWAP": {
@@ -84,7 +84,7 @@
         "entry_time": "2026-12-21T23:01:06.253121+08:00",
         "last_checked_ts": 1797865266253,
         "entry_price": 208.23,
-        "last_price": 207.24,
+        "last_price": 207.5,
         "extreme_price": 208.23,
         "init_stop": 206.56416,
         "trail_stop": 206.56416,
@@ -93,7 +93,7 @@
         "notional": 7641.23,
         "margin_used": 1528.25,
         "leverage": 5.0,
-        "unrealized_pnl": -36.33,
+        "unrealized_pnl": -26.79,
         "entry_rr": 1.75
       },
       "GOOGL-USDT-SWAP": {
@@ -105,7 +105,7 @@
         "entry_time": "2026-12-21T23:01:09.777160+08:00",
         "last_checked_ts": 1797865269777,
         "entry_price": 294.67,
-        "last_price": 293.98,
+        "last_price": 294.28,
         "extreme_price": 294.67,
         "init_stop": 292.31264,
         "trail_stop": 292.31264,
@@ -114,7 +114,7 @@
         "notional": 1773.58,
         "margin_used": 354.72,
         "leverage": 5.0,
-        "unrealized_pnl": -4.15,
+        "unrealized_pnl": -2.35,
         "entry_rr": 1.91
       }
     }
