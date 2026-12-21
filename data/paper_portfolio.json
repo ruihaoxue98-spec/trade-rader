@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-21T15:55:41.272252+08:00",
+  "updated_at": "2026-12-21T16:00:59.719769+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -19,9 +19,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
-        "last_checked_ts": 1797832800000,
+        "last_checked_ts": 1797836400000,
         "entry_price": 510.27,
-        "last_price": 514.46,
+        "last_price": 514.23,
         "extreme_price": 516.9,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -30,7 +30,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": 47.32,
+        "unrealized_pnl": 44.72,
         "entry_rr": 2.0
       }
     }
