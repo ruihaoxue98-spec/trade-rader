@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-21T22:40:46.213621+08:00",
+  "updated_at": "2026-12-21T22:45:47.792462+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -21,7 +21,7 @@
         "entry_time": "2026-12-19T01:58:03.473868+08:00",
         "last_checked_ts": 1797858000000,
         "entry_price": 510.27,
-        "last_price": 508.07,
+        "last_price": 505.14,
         "extreme_price": 518.21,
         "init_stop": 499.9785944843073,
         "trail_stop": 499.9785944843073,
@@ -30,7 +30,7 @@
         "notional": 5762.94,
         "margin_used": 1152.59,
         "leverage": 5.0,
-        "unrealized_pnl": -24.85,
+        "unrealized_pnl": -57.94,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -42,8 +42,8 @@
         "entry_time": "2026-12-21T17:00:57.111087+08:00",
         "last_checked_ts": 1797858000000,
         "entry_price": 45352.2,
-        "last_price": 44821.6,
-        "extreme_price": 44821.6,
+        "last_price": 44696.5,
+        "extreme_price": 44696.5,
         "init_stop": 46013.741931231554,
         "trail_stop": 46013.741931231554,
         "init_risk": 661.5419312315571,
@@ -51,7 +51,7 @@
         "notional": 7777.91,
         "margin_used": 1555.58,
         "leverage": 5.0,
-        "unrealized_pnl": 91.0,
+        "unrealized_pnl": 112.45,
         "entry_rr": 2.0
       }
     }
