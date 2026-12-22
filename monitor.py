@@ -134,12 +134,23 @@ def send_wechat_push(title: str, lines: List[str]) -> None:
 
 
 # ==================== 技术指标与形态引擎 ====================
-def compute_indicators(df: pd.DataFrame, cfg: Dict[str, Any]) -> pd.DataFrame:
+def compute_indicators(df: pd.DataFrame, cfg: Dict[str, Any], same_slot_vol: bool = False) -> pd.DataFrame:
     s = cfg["strategy"]
     out = df.copy()
     out["ema_fast"] = out["close"].ewm(span=s["ema_fast"], adjust=False).mean()
     out["ema_mid"] = out["close"].ewm(span=s["ema_mid"], adjust=False).mean()
-    out["vol_sma"] = out["volume"].rolling(s["vol_len"]).mean()
+    base_vol_sma = out["volume"].rolling(s["vol_len"]).mean()
+    if same_slot_vol and "ts" in out.columns and pd.api.types.is_numeric_dtype(out["ts"]):
+        # A 股 60m 首小时(10:30)成交量天然显著高于午后，按同一交易时段分别求均量消除时段偏斜
+        slot_len = max(5, int(s.get("a_share_same_slot_vol_len", 10)))
+        ts_dt = pd.to_datetime(out["ts"], unit="ms", utc=True, errors="coerce")
+        slot_key = ts_dt.dt.tz_convert(BJ_TZ).dt.strftime("%H:%M")
+        slot_sma = out["volume"].groupby(slot_key).transform(
+            lambda ser: ser.rolling(slot_len, min_periods=3).mean()
+        )
+        out["vol_sma"] = slot_sma.fillna(base_vol_sma)
+    else:
+        out["vol_sma"] = base_vol_sma
 
     prev_close = out["close"].shift(1)
     tr = pd.concat(
@@ -176,8 +187,10 @@ def compute_indicators(df: pd.DataFrame, cfg: Dict[str, Any]) -> pd.DataFrame:
     return out
 
 
-def calc_support_resistance(df: pd.DataFrame, price: float, atr: float) -> Tuple[float, float]:
-    """多空完全对称的支撑位 / 压力位估算（无波段极值时均对称使用 3.0 * ATR 兜底）。"""
+def calc_support_resistance(
+    df: pd.DataFrame, price: float, atr: float, min_atr_dist: float = 1.0
+) -> Tuple[float, float]:
+    """多空完全对称的支撑位 / 压力位估算（过滤距现价不足 min_atr_dist*ATR 的近距毛刺极值；无有效极值时对称使用 3.0*ATR 兜底）。"""
     window = df.tail(60)
     highs = window["high"].values
     lows = window["low"].values
@@ -189,20 +202,23 @@ def calc_support_resistance(df: pd.DataFrame, price: float, atr: float) -> Tuple
         if lows[i] <= min(lows[i - 2 : i + 3]):
             pivot_lows.append(float(lows[i]))
 
-    resistances = sorted([r for r in pivot_highs if r > price * 1.003])
-    supports = sorted([s for s in pivot_lows if s < price * 0.997], reverse=True)
+    min_dist = max(price * 0.003, max(float(min_atr_dist), 0.0) * max(float(atr), 0.0))
+    fallback_dist = max(price * 0.01, min_dist)
+
+    resistances = sorted([r for r in pivot_highs if r >= price + min_dist])
+    supports = sorted([s for s in pivot_lows if s <= price - min_dist], reverse=True)
 
     if resistances:
         nearest_res = resistances[0]
     else:
         max60 = float(window["high"].max())
-        nearest_res = max60 if max60 > price * 1.01 else price + 3.0 * atr
+        nearest_res = max60 if max60 >= price + fallback_dist else price + 3.0 * atr
 
     if supports:
         nearest_sup = supports[0]
     else:
         min60 = float(window["low"].min())
-        nearest_sup = min60 if min60 < price * 0.99 else max(price - 3.0 * atr, price * 0.5)
+        nearest_sup = min60 if min60 <= price - fallback_dist else max(price - 3.0 * atr, price * 0.5)
 
     return round(nearest_sup, 6), round(nearest_res, 6)
 
@@ -286,6 +302,7 @@ def evaluate_entry_signal(
     allow_short: bool,
     cfg: Dict[str, Any],
     min_stop_pct: float = 0.0,
+    same_slot_vol: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     信号形态用已收盘 K 线 iloc[-2] 确认（不重绘），
@@ -295,7 +312,7 @@ def evaluate_entry_signal(
         return None
 
     s = cfg["strategy"]
-    ltf = compute_indicators(df_ltf, cfg)
+    ltf = compute_indicators(df_ltf, cfg, same_slot_vol=same_slot_vol)
     htf = compute_indicators(df_htf, cfg)
 
     htf_closed, _ = split_confirmed_and_live(htf)
@@ -322,7 +339,8 @@ def evaluate_entry_signal(
     body = abs(sig_price - float(cur["open"]))
     upper_wick = float(cur["high"]) - max(float(cur["open"]), sig_price)
     lower_wick = min(float(cur["open"]), sig_price) - float(cur["low"])
-    sup, res = calc_support_resistance(ltf_closed, live_price, atr)
+    min_sr_atr = float(s.get("min_sr_atr_dist", 1.0))
+    sup, res = calc_support_resistance(ltf_closed, live_price, atr, min_atr_dist=min_sr_atr)
 
     if htf_bull:
         long_pullback = (
@@ -855,6 +873,98 @@ def _filter_hot_etfs(etf_df: pd.DataFrame, cfg: Dict[str, Any], targets: Dict[st
     return added
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        f = float(str(val).replace("%", "").strip())
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _fetch_hs300_spot_sina(limit: int = 100) -> List[Dict[str, Any]]:
+    """拉取新浪财经沪深 300 成分股实时行情（按成交额降序，海外节点稳定且含总市值与 PE）。"""
+    url = (
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"Market_Center.getHQNodeData?page=1&num={int(limit)}&sort=amount&asc=0&node=hs300&_s_r_a=page"
+    )
+    resp = requests.get(url, headers=A_SHARE_HTTP_HEADERS, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else []
+
+
+def _filter_hot_stocks(
+    rows: List[Dict[str, Any]], cfg: Dict[str, Any], targets: Dict[str, Dict[str, str]]
+) -> int:
+    """
+    从沪深 300 成分股行情中筛选高流动性优质活跃个股，坚决排除垃圾股与追高陷阱：
+    - 仅保留沪深主板/创业板/科创板 6 位个股（排除北交所、ST/*ST/退市）；
+    - 总市值 >= a_share_stock_min_mktcap_yi（默认 300 亿，新浪 mktcap 单位为万元）；
+    - 成交额 >= a_share_stock_min_turnover_cny（默认 1 亿）；
+    - 盈利底线：默认要求 PE > 0（剔除亏损股），不设 PE 上限以保留高成长科技龙头（可在 config 中选配上限）；
+    - 当日涨幅位于 [min_chg_pct, max_chg_pct]（默认 0.5% ~ 6.0%，防 T+1 追涨停站岗）；
+    - 按成交额降序取 top_n 只，合并进 targets（不覆盖已有核心自选）。
+    """
+    hot_cfg = cfg.get("hot_scan", {})
+    top_n = int(hot_cfg.get("a_share_stock_top_n", 8))
+    if not rows or top_n <= 0:
+        return 0
+
+    min_mktcap_yi = float(hot_cfg.get("a_share_stock_min_mktcap_yi", 300.0))
+    min_turn = float(hot_cfg.get("a_share_stock_min_turnover_cny", 100000000))
+    min_chg = float(hot_cfg.get("a_share_stock_min_chg_pct", 0.5))
+    max_chg = float(hot_cfg.get("a_share_stock_max_chg_pct", 6.0))
+    require_pos_pe = bool(hot_cfg.get("a_share_stock_require_positive_pe", True))
+    max_pe_raw = hot_cfg.get("a_share_stock_max_pe", None)
+    max_pe = float(max_pe_raw) if max_pe_raw is not None else None
+
+    candidates: List[Tuple[float, str, str, float, float]] = []
+    seen_codes: Set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        code = re.sub(r"\D", "", str(row.get("code") or row.get("symbol") or "")).zfill(6)
+        if len(code) != 6 or code in seen_codes or code in targets:
+            continue
+        if not code.startswith(("0", "3", "6")) or code.startswith(("4", "8", "92")):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name or re.search(r"st|退|pt", name, re.IGNORECASE):
+            continue
+
+        trade = _safe_float(row.get("trade"), 0.0)
+        amount = _safe_float(row.get("amount"), 0.0)
+        mktcap_yi = _safe_float(row.get("mktcap"), 0.0) / 10000.0
+        per = _safe_float(row.get("per"), 0.0)
+        chg = _safe_float(row.get("changepercent"), -999.0)
+
+        if trade <= 0 or amount < min_turn or mktcap_yi < min_mktcap_yi:
+            continue
+        if require_pos_pe and per <= 0:
+            continue
+        if max_pe is not None and per > max_pe:
+            continue
+        if not (min_chg <= chg <= max_chg):
+            continue
+
+        seen_codes.add(code)
+        candidates.append((amount, code, name, mktcap_yi, chg))
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    added = 0
+    for _, code, name, mktcap_yi, chg in candidates[:top_n]:
+        targets[code] = {
+            "code": code,
+            "name": name,
+            "asset_type": "stock",
+            "source_tag": f"沪深300活跃龙头(市值{mktcap_yi:.0f}亿/今日{chg:+.1f}%)",
+        }
+        added += 1
+    return added
+
+
 def discover_a_share_targets(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
     targets: Dict[str, Dict[str, str]] = {}
     for item in cfg["core_watchlist"]["a_share"]:
@@ -863,7 +973,16 @@ def discover_a_share_targets(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
             "asset_type": item["asset_type"], "source_tag": "核心自选",
         }
 
-    # 主源：新浪财经全市场 ETF（GitHub Actions 海外节点稳定）；备用：东方财富
+    # 1) 沪深 300 活跃优质龙头股扫描（新浪财经，排雷：市值/盈利/非ST/防追高）
+    if int(cfg.get("hot_scan", {}).get("a_share_stock_top_n", 8)) > 0:
+        try:
+            hs300_rows = _fetch_hs300_spot_sina(limit=100)
+            added_stocks = _filter_hot_stocks(hs300_rows, cfg, targets)
+            print(f"[A股沪深300龙头扫描] 新浪财经成功，新增优质活跃个股 {added_stocks} 只")
+        except Exception as exc:
+            print(f"[A-Share HS300 Scan Sina Warning] {exc}")
+
+    # 2) 主源：新浪财经全市场 ETF（GitHub Actions 海外节点稳定）；备用：东方财富
     scan_ok = False
     try:
         import akshare as ak
@@ -1113,7 +1232,7 @@ def manage_open_position(
     if not pos or len(df_ltf) < 25:
         return
 
-    ltf = compute_indicators(df_ltf, cfg)
+    ltf = compute_indicators(df_ltf, cfg, same_slot_vol=(acc_key == "a_share"))
     closed_df, price = split_confirmed_and_live(ltf)
     if len(closed_df) < 20:
         return
@@ -1184,7 +1303,8 @@ def manage_open_position(
         stop_hit = True
 
     # 鱼尾检测改用已收盘 K 线（closed_df）
-    sup, res = calc_support_resistance(closed_df, price, atr)
+    min_sr_atr = float(cfg["strategy"].get("min_sr_atr_dist", 1.0))
+    sup, res = calc_support_resistance(closed_df, price, atr, min_atr_dist=min_sr_atr)
     fishtail_hit, fishtail_reason = check_fishtail(closed_df, side, res, sup, cfg)
     fishtail_exit = fishtail_hit and pnl_ratio > 0.015
 
@@ -1492,7 +1612,7 @@ def main() -> None:
             time.sleep(0.15)
 
     if is_a_share_trading_time():
-        print("[2/2] 正在扫描 A 股核心自选 & 全市场热点 ETF...")
+        print("[2/2] 正在扫描 A 股核心自选 & 沪深300活跃龙头 & 全市场热点 ETF...")
         a_targets = discover_a_share_targets(cfg)
         a_target_map = {t["code"]: t for t in a_targets}
 
@@ -1520,7 +1640,7 @@ def main() -> None:
                 df_daily, df_ltf = fetch_a_share_klines(code_sym, item["asset_type"])
                 if df_daily is not None and df_ltf is not None:
                     a_ok_cnt += 1
-                    sig = evaluate_entry_signal(df_ltf, df_daily, False, cfg)
+                    sig = evaluate_entry_signal(df_ltf, df_daily, False, cfg, same_slot_vol=True)
                     if sig:
                         a_sig_cnt += 1
                         open_paper_position(
