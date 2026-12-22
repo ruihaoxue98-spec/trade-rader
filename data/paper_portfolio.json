@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-22T10:21:38.476653+08:00",
+  "updated_at": "2026-12-22T10:26:52.242822+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -9,31 +9,9 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 5660.56,
-    "realized_pnl": -283.86,
-    "positions": {
-      "BTC-USDT-SWAP": {
-        "market": "okx_crypto",
-        "name": "BTC",
-        "asset_type": "perp",
-        "side": "short",
-        "entry_tag": "空点B-放量破位",
-        "entry_time": "2026-12-21T17:00:57.111087+08:00",
-        "last_checked_ts": 1797901200000,
-        "entry_price": 45352.2,
-        "last_price": 45089.6,
-        "extreme_price": 44571.1,
-        "init_stop": 46013.741931231554,
-        "trail_stop": 45284.1717,
-        "init_risk": 661.5419312315571,
-        "be_moved": true,
-        "notional": 7777.91,
-        "margin_used": 1555.58,
-        "leverage": 5.0,
-        "unrealized_pnl": 45.04,
-        "entry_rr": 2.0
-      }
-    }
+    "cash": 7211.93,
+    "realized_pnl": -288.07,
+    "positions": {}
   },
   "signal_history": {
     "NVDA-USDT-SWAP": "1797609600000.0",
