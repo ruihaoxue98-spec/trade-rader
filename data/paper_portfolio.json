@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-22T23:25:46.080420+08:00",
+  "updated_at": "2026-12-22T23:31:00.899225+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300000.0,
@@ -21,7 +21,7 @@
         "entry_time": "2026-12-22T21:10:57.203961+08:00",
         "last_checked_ts": 1797948000000,
         "entry_price": 1.2448,
-        "last_price": 1.1164,
+        "last_price": 1.1187,
         "extreme_price": 1.1164,
         "init_stop": 1.4354696229501795,
         "trail_stop": 1.4354696229501795,
@@ -30,7 +30,7 @@
         "notional": 706.25,
         "margin_used": 706.25,
         "leverage": 1.0,
-        "unrealized_pnl": 72.85,
+        "unrealized_pnl": 71.54,
         "entry_rr": 2.0
       },
       "META-USDT-SWAP": {
@@ -42,8 +42,8 @@
         "entry_time": "2026-12-22T23:01:01.542787+08:00",
         "last_checked_ts": 1797951661542,
         "entry_price": 727.74,
-        "last_price": 729.97,
-        "extreme_price": 729.97,
+        "last_price": 733.29,
+        "extreme_price": 733.29,
         "init_stop": 721.91808,
         "trail_stop": 721.91808,
         "init_risk": 5.821919999999977,
@@ -51,7 +51,7 @@
         "notional": 7243.99,
         "margin_used": 1448.8,
         "leverage": 5.0,
-        "unrealized_pnl": 22.2,
+        "unrealized_pnl": 55.25,
         "entry_rr": 1.62
       },
       "RIVER-USDT-SWAP": {
@@ -63,8 +63,8 @@
         "entry_time": "2026-12-22T23:01:11.267575+08:00",
         "last_checked_ts": 1797951671267,
         "entry_price": 1.0018,
-        "last_price": 1.009,
-        "extreme_price": 1.0018,
+        "last_price": 0.9949,
+        "extreme_price": 0.9949,
         "init_stop": 1.0482482431376927,
         "trail_stop": 1.0482482431376927,
         "init_risk": 0.04644824313769269,
@@ -72,7 +72,7 @@
         "notional": 2343.59,
         "margin_used": 781.2,
         "leverage": 3.0,
-        "unrealized_pnl": -16.84,
+        "unrealized_pnl": 16.14,
         "entry_rr": 2.0
       }
     }
