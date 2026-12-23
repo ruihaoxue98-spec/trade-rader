@@ -13,12 +13,13 @@
     "okx": {
       "initial_capital": 7500.0,
       "currency": "USDT",
-      "risk_per_trade_pct": 1.5,
-      "max_positions_us_stock": 5,
+      "risk_per_trade_pct": 1.0,
+      "max_positions_us_stock": 3,
       "max_positions_crypto": 5,
+      "max_new_entries_per_run_per_market": 2,
       "max_single_margin_pct": 20.0,
       "max_total_margin_pct": 85.0,
-      "max_leverage": 5,
+      "max_leverage": 3,
       "allow_short": true,
       "fee_rate": 0.0005
     }
@@ -62,8 +63,15 @@
     "atr_len": 14,
     "hard_stop_atr_mult": 1.5,
     "trail_atr_mult": 2.0,
+    "trail_atr_mult_tight": 1.5,
+    "partial_tp_r_mult": 1.2,
+    "partial_tp_ratio": 0.5,
+    "be_buffer_pct": 0.35,
+    "be_lock_r_mult": 0.25,
+    "step_lock_2r_floor": 1.0,
+    "step_lock_3r_floor": 2.0,
     "min_sr_atr_dist": 1.0,
-    "min_stop_pct_okx_us_stock": 0.8,
+    "min_stop_pct_okx_us_stock": 1.8,
     "max_entry_slippage_pct": 1.5,
     "min_rr_ratio": 1.5,
     "max_hold_hours_crypto": 72,
@@ -72,6 +80,6 @@
     "fishtail_rsi_low": 22.0,
     "fishtail_ema_atr_dist": 2.5,
     "enable_macro_short_filter": true,
-    "us_stock_entry_window_ny": ["09:45", "15:30"]
+    "us_stock_entry_window_ny": ["10:15", "15:30"]
   }
 }

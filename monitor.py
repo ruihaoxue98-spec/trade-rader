@@ -471,8 +471,20 @@ def is_htf_bull(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Optional[
     return float(h_cur["close"]) > float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) > float(h_prev["ema_mid"])
 
 
+def is_htf_above_ema(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Optional[bool]:
+    """判断大盘 4H 收盘是否仍位于 EMA20 上方（站稳或高位横盘均视为偏多，不逆势做空）。"""
+    if df_4h is None or len(df_4h) < 25:
+        return None
+    htf = compute_indicators(df_4h, cfg)
+    htf_closed, _ = split_confirmed_and_live(htf)
+    if len(htf_closed) < 22:
+        return None
+    h_cur = htf_closed.iloc[-1]
+    return float(h_cur["close"]) >= float(h_cur["ema_mid"])
+
+
 def get_macro_bull_flags(cfg: Dict[str, Any], us_targets: Optional[List[Tuple[str, str]]] = None) -> Tuple[bool, bool]:
-    """返回 (spy_block_short, btc_block_short)；若大盘数据不可用，出于安全默认暂停逆势做空（Fail-Safe）。"""
+    """返回 (spy_block_short, btc_block_short)；大盘 4H 仍在 EMA20 上方或数据不可用时均暂停逆势做空（Fail-Safe）。"""
     if not cfg["strategy"].get("enable_macro_short_filter", True):
         return False, False
     spy_inst = "SPY-USDT-SWAP"
@@ -483,15 +495,15 @@ def get_macro_bull_flags(cfg: Dict[str, Any], us_targets: Optional[List[Tuple[st
                 break
     spy_4h = fetch_okx_candles(spy_inst, bar="4H", limit=60)
     btc_4h = fetch_okx_candles("BTC-USDT-SWAP", bar="4H", limit=60)
-    spy_bull = is_htf_bull(spy_4h, cfg)
-    btc_bull = is_htf_bull(btc_4h, cfg)
-    if spy_bull is None:
+    spy_above = is_htf_above_ema(spy_4h, cfg)
+    btc_above = is_htf_above_ema(btc_4h, cfg)
+    if spy_above is None:
         print(f"[大盘共振告警] 无法拉取 {spy_inst} 4H 数据，安全起见本轮暂停美股做空（Fail-Safe）")
-    if btc_bull is None:
+    if btc_above is None:
         print("[大盘共振告警] 无法拉取 BTC-USDT-SWAP 4H 数据，安全起见本轮暂停币圈做空（Fail-Safe）")
-    spy_block = True if spy_bull is None else spy_bull
-    btc_block = True if btc_bull is None else btc_bull
-    print(f"[大盘共振过滤] SPY({spy_inst})禁空={spy_block}(4H多头={spy_bull}) | BTC禁空={btc_block}(4H多头={btc_bull})")
+    spy_block = True if spy_above is None else spy_above
+    btc_block = True if btc_above is None else btc_above
+    print(f"[大盘共振过滤] SPY({spy_inst})禁空={spy_block}(4H站上EMA20={spy_above}) | BTC禁空={btc_block}(4H站上EMA20={btc_above})")
     return spy_block, btc_block
 
 
@@ -1065,6 +1077,8 @@ def normalize_portfolio(pf: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, An
             pos.setdefault("trail_stop", sp)
             pos.setdefault("init_risk", abs(ep - sp))
             pos.setdefault("be_moved", False)
+            pos.setdefault("partial_tp_done", False)
+            pos.setdefault("step_lock_level", 0)
             pos.setdefault("last_checked_ts", 0)
             pos.setdefault("leverage", 1.0)
             pos.setdefault("entry_rr", "")
@@ -1219,6 +1233,32 @@ def size_okx_position(portfolio: Dict[str, Any], market: str, stop_pct: float, c
     }
 
 
+def _calc_trade_pnl_and_fee(
+    acc_key: str,
+    symbol: str,
+    pos: Dict[str, Any],
+    notional: float,
+    margin_used: float,
+    pnl_ratio: float,
+    cfg: Dict[str, Any],
+) -> Tuple[float, float, float, float, str]:
+    """统一计算单笔（全仓或分批）结算毛盈亏、税费、净盈亏、保证金收益率与币种单位。"""
+    gross_pnl = notional * pnl_ratio
+    if acc_key == "a_share":
+        is_etf = pos.get("asset_type") == "etf" or symbol.startswith(("5", "1"))
+        sell_rate = cfg["accounts"]["a_share"]["sell_fee_rate_etf"] if is_etf else cfg["accounts"]["a_share"]["sell_fee_rate_stock"]
+        fee = notional * cfg["accounts"]["a_share"]["buy_fee_rate"] + max(notional + gross_pnl, 0.0) * sell_rate
+        unit = "元"
+        net_pnl = round(max(gross_pnl - fee, -margin_used), 2)
+    else:
+        fee = notional * cfg["accounts"]["okx"]["fee_rate"] * 2.0
+        unit = "USDT"
+        # 逐仓最大亏损封底为 -margin_used，绝不倒扣可用现金
+        net_pnl = round(max(gross_pnl - fee, -margin_used), 2)
+    ret_margin_pct = round(net_pnl / max(margin_used, 1e-9) * 100.0, 2)
+    return gross_pnl, fee, net_pnl, ret_margin_pct, unit
+
+
 def manage_open_position(
     portfolio: Dict[str, Any],
     acc_key: str,
@@ -1278,44 +1318,84 @@ def manage_open_position(
                 intrabar_hit = True
     pos["last_checked_ts"] = latest_closed_ts
 
-    # 2) 若盘中已触发止损，则不再更新极值与 1R 保本位（避免反弹后把硬止损误标成移动止盈）
+    # 2) 若盘中已触发止损，则不再更新极值与锁盈位（避免反弹后把硬止损误标成移动止盈）
+    s = cfg["strategy"]
+    partial_r = float(s.get("partial_tp_r_mult", 1.2))
+    partial_ratio = min(max(float(s.get("partial_tp_ratio", 0.5)), 0.0), 0.9)
+    be_buf_pct = float(s.get("be_buffer_pct", 0.35)) / 100.0
+    be_lock_r = float(s.get("be_lock_r_mult", 0.25))
+    lock_2r_floor = float(s.get("step_lock_2r_floor", 1.0))
+    lock_3r_floor = float(s.get("step_lock_3r_floor", 2.0))
+    trail_mult_base = float(s.get("trail_atr_mult", 2.0))
+    trail_mult_tight = float(s.get("trail_atr_mult_tight", 1.5))
+
     just_moved_be = False
+    cur_r = 0.0
+    ext_r = 0.0
     if not intrabar_hit:
         if side == "long":
             pos["extreme_price"] = max(float(pos["extreme_price"]), price)
-            if not pos["be_moved"] and price >= entry_price + init_risk:
+            if init_risk > 0:
+                cur_r = (price - entry_price) / init_risk
+                ext_r = (float(pos["extreme_price"]) - entry_price) / init_risk
+            if ext_r >= partial_r:
+                if not pos["be_moved"]:
+                    pos["be_moved"] = True
+                    just_moved_be = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + be_offset)
+            if ext_r >= 2.0 and lock_2r_floor > 0:
                 pos["be_moved"] = True
-                just_moved_be = True
-                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price * 1.0015)
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
             if pos["be_moved"]:
-                pos["trail_stop"] = max(float(pos["trail_stop"]), float(pos["extreme_price"]) - atr * cfg["strategy"]["trail_atr_mult"])
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = max(float(pos["trail_stop"]), float(pos["extreme_price"]) - atr * active_trail_mult)
             stop_hit = price <= float(pos["trail_stop"])
         else:
             pos["extreme_price"] = min(float(pos["extreme_price"]), price)
-            if not pos["be_moved"] and price <= entry_price - init_risk:
+            if init_risk > 0:
+                cur_r = (entry_price - price) / init_risk
+                ext_r = (entry_price - float(pos["extreme_price"])) / init_risk
+            if ext_r >= partial_r:
+                if not pos["be_moved"]:
+                    pos["be_moved"] = True
+                    just_moved_be = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - be_offset)
+            if ext_r >= 2.0 and lock_2r_floor > 0:
                 pos["be_moved"] = True
-                just_moved_be = True
-                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price * 0.9985)
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
             if pos["be_moved"]:
-                pos["trail_stop"] = min(float(pos["trail_stop"]), float(pos["extreme_price"]) + atr * cfg["strategy"]["trail_atr_mult"])
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = min(float(pos["trail_stop"]), float(pos["extreme_price"]) + atr * active_trail_mult)
             stop_hit = price >= float(pos["trail_stop"])
     else:
         stop_hit = True
 
     # 鱼尾检测改用已收盘 K 线（closed_df）
-    min_sr_atr = float(cfg["strategy"].get("min_sr_atr_dist", 1.0))
+    min_sr_atr = float(s.get("min_sr_atr_dist", 1.0))
     sup, res = calc_support_resistance(closed_df, price, atr, min_atr_dist=min_sr_atr)
     fishtail_hit, fishtail_reason = check_fishtail(closed_df, side, res, sup, cfg)
     fishtail_exit = fishtail_hit and pnl_ratio > 0.015
 
     # 时间止损：A股/OKX美股按真实工作日计算（扣除周末），币圈按 72 自然小时
     if pos["market"] in ("a_share", "okx_us_stock"):
-        max_td = int(cfg["strategy"].get("max_hold_trading_days_stock", 3))
+        max_td = int(s.get("max_hold_trading_days_stock", 3))
         td_held = count_trading_days(entry_dt, now_dt, market=pos["market"])
         time_stop_hit = (td_held >= max_td) and (not pos["be_moved"])
         time_label = f"满{max_td}个交易日未脱离成本"
     else:
-        max_h = int(cfg["strategy"].get("max_hold_hours_crypto", 72))
+        max_h = int(s.get("max_hold_hours_crypto", 72))
         time_stop_hit = (hours_held >= max_h) and (not pos["be_moved"])
         time_label = f"满{max_h}h未脱离成本"
 
@@ -1331,16 +1411,68 @@ def manage_open_position(
         exit_category = "时间止损"
         exit_reason = f"{time_label}(时间止损)"
 
-    # 若未触发平仓但刚触发 1R 保本，再发送保本提醒（避免同轮发互相矛盾的两条推送）
+    # 若未触发全仓平仓：优先处理 1.2R 分批止盈（先平半仓落袋，剩余仓位用真保本+阶梯吊灯博趋势）
     if not exit_reason:
+        can_partial = (
+            (not intrabar_hit)
+            and (not pos.get("partial_tp_done", False))
+            and partial_ratio > 0.0
+            and cur_r >= partial_r
+            and pnl_ratio > 0.0
+        )
+        if can_partial:
+            close_notional = round(notional * partial_ratio, 2)
+            close_margin = round(margin_used * partial_ratio, 2)
+            rem_notional = round(notional - close_notional, 2)
+            rem_margin = round(margin_used - close_margin, 2)
+            min_rem_ok = (rem_notional >= 3000.0) if acc_key == "a_share" else (rem_margin >= 50.0)
+            if min_rem_ok and close_notional > 0 and close_margin > 0:
+                p_gross, p_fee, p_net, p_rom, unit = _calc_trade_pnl_and_fee(
+                    acc_key, symbol, pos, close_notional, close_margin, pnl_ratio, cfg
+                )
+                pct_int = int(round(partial_ratio * 100))
+                p_reason = f"分批止盈({partial_r:.1f}R平{pct_int}%)"
+                p_row = {
+                    "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|partial",
+                    "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
+                    "symbol": symbol, "name": pos["name"], "side": side, "entry_tag": pos["entry_tag"],
+                    "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"), "entry_price": round(entry_price, 6),
+                    "exit_price": round(price, 6), "leverage": pos["leverage"], "notional": close_notional,
+                    "margin_used": close_margin, "hold_hours": round(hours_held, 1),
+                    "exit_category": "分批止盈", "exit_reason": p_reason,
+                    "gross_pnl": round(p_gross, 2), "fee": round(p_fee, 2), "net_pnl": p_net,
+                    "return_on_margin_pct": p_rom, "entry_rr": pos.get("entry_rr", ""),
+                }
+                acc["cash"] = round(float(acc["cash"]) + close_margin + p_net, 2)
+                acc["realized_pnl"] = round(float(acc["realized_pnl"]) + p_net, 2)
+                pos["notional"] = rem_notional
+                pos["margin_used"] = rem_margin
+                pos["unrealized_pnl"] = round(max(rem_notional * pnl_ratio, -rem_margin), 2)
+                pos["partial_tp_done"] = True
+                pos["be_moved"] = True
+                portfolio.setdefault("pending_trades", []).append(p_row)
+                save_portfolio(portfolio)
+                flush_pending_trades(portfolio)
+
+                side_txt = "多单" if side == "long" else "空单"
+                send_wechat_push(
+                    f"【分批止盈+锁盈】{pos['name']} ({symbol}) {side_txt}",
+                    [
+                        f"- **触发条件**：{p_reason}（当前浮盈 `+{pnl_ratio*100:.2f}%` / `{cur_r:.2f}R`）",
+                        f"- **半仓落袋**：净盈亏 **`{'+' if p_net >= 0 else ''}{p_net:.2f} {unit}`**（保证金收益 `{p_rom:+.2f}%`，已扣税费）",
+                        f"- **剩余仓位**：名义 `{rem_notional:.0f} {unit}`｜止损已锁至 **`{fmt_price(pos['trail_stop'])}`**（覆盖手续费与滑点，开启阶梯移动止盈）",
+                    ],
+                )
+                return
+
         if just_moved_be:
             save_portfolio(portfolio)
             side_txt = "多单" if side == "long" else "空单"
             send_wechat_push(
-                f"【1R保本提醒】{pos['name']} ({symbol}) {side_txt}",
+                f"【{partial_r:.1f}R锁盈提醒】{pos['name']} ({symbol}) {side_txt}",
                 [
-                    f"- **当前价**：`{fmt_price(price)}`（浮盈 `+{pnl_ratio*100:.2f}%`）",
-                    f"- **动作建议**：已达 1R 利润，请立即将止损移至 **`{fmt_price(pos['trail_stop'])}`**，开启移动止盈。",
+                    f"- **当前价**：`{fmt_price(price)}`（浮盈 `+{pnl_ratio*100:.2f}%` / `{cur_r:.2f}R`）",
+                    f"- **动作建议**：已达 {partial_r:.1f}R 利润，止损已移至 **`{fmt_price(pos['trail_stop'])}`**（覆盖手续费），开启阶梯移动止盈。",
                 ],
             )
         return
@@ -1352,20 +1484,9 @@ def manage_open_position(
         pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
 
     # 结算盈亏（含 ETF 免印花税 + 逐仓穿仓封底 -margin_used）
-    gross_pnl = notional * pnl_ratio
-    if acc_key == "a_share":
-        is_etf = pos.get("asset_type") == "etf" or symbol.startswith(("5", "1"))
-        sell_rate = cfg["accounts"]["a_share"]["sell_fee_rate_etf"] if is_etf else cfg["accounts"]["a_share"]["sell_fee_rate_stock"]
-        fee = notional * cfg["accounts"]["a_share"]["buy_fee_rate"] + max(notional + gross_pnl, 0.0) * sell_rate
-        unit = "元"
-        net_pnl = round(max(gross_pnl - fee, -margin_used), 2)
-    else:
-        fee = notional * cfg["accounts"]["okx"]["fee_rate"] * 2.0
-        unit = "USDT"
-        # 逐仓最大亏损封底为 -margin_used，绝不倒扣可用现金
-        net_pnl = round(max(gross_pnl - fee, -margin_used), 2)
-
-    ret_margin_pct = round(net_pnl / max(margin_used, 1e-9) * 100.0, 2)
+    gross_pnl, fee, net_pnl, ret_margin_pct, unit = _calc_trade_pnl_and_fee(
+        acc_key, symbol, pos, notional, margin_used, pnl_ratio, cfg
+    )
     trade_row = {
         "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}",
         "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
@@ -1401,14 +1522,14 @@ def open_paper_position(
     portfolio: Dict[str, Any], acc_key: str, market: str, symbol: str,
     name: str, source_tag: str, sig: Dict[str, Any], cfg: Dict[str, Any],
     asset_type: str = "perp",
-) -> None:
+) -> bool:
     acc = portfolio[acc_key]
     if symbol in acc["positions"]:
-        return
+        return False
 
     # 同一根信号 K 线去重（防止 30 分钟后或刚止损后按同一根旧 K 线重复建仓）
     if portfolio.get("signal_history", {}).get(symbol) == sig["signal_bar_id"]:
-        return
+        return False
 
     if acc_key == "a_share":
         sizing = size_a_share_position(portfolio, sig["stop_pct"], cfg)
@@ -1417,11 +1538,12 @@ def open_paper_position(
         sizing = size_okx_position(portfolio, market, sig["stop_pct"], cfg)
         unit = "USDT"
     if not sizing:
-        return
+        return False
 
     price, stop_price = sig["price"], sig["stop_price"]
     init_risk = abs(price - stop_price)
-    be_target = price + init_risk if sig["side"] == "long" else price - init_risk
+    partial_r = float(cfg["strategy"].get("partial_tp_r_mult", 1.2))
+    tp_target = price + init_risk * partial_r if sig["side"] == "long" else price - init_risk * partial_r
 
     acc["cash"] = round(float(acc["cash"]) - sizing["margin_used"], 2)
     acc["positions"][symbol] = {
@@ -1429,8 +1551,8 @@ def open_paper_position(
         "side": sig["side"], "entry_tag": sig["tag"],
         "entry_time": now_bj().isoformat(), "last_checked_ts": int(time.time() * 1000), "entry_price": price, "last_price": price,
         "extreme_price": price, "init_stop": stop_price, "trail_stop": stop_price,
-        "init_risk": init_risk, "be_moved": False, "notional": sizing["notional"],
-        "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
+        "init_risk": init_risk, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
+        "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
         "unrealized_pnl": 0.0, "entry_rr": round(sig["rr"], 2),
     }
     portfolio.setdefault("signal_history", {})[symbol] = sig["signal_bar_id"]
@@ -1455,10 +1577,11 @@ def open_paper_position(
             f"- **触发原因**：{sig['reason']}",
             f"- **支撑与压力**：支撑 `{fmt_price(sig['support'])}`｜压力 `{fmt_price(sig['resistance'])}`｜盈亏比 **`{sig['rr']:.2f} : 1`**",
             pos_line,
-            f"- **风控执行**：现价 `{fmt_price(price)}`｜硬止损 **`{fmt_price(stop_price)}`**（`-{sig['stop_pct']:.2f}%`，预计风险 `{sizing['risk_money']:.1f} {unit}`，不含跳空滑点）｜1R保本位 `{fmt_price(be_target)}`",
+            f"- **风控执行**：现价 `{fmt_price(price)}`｜硬止损 **`{fmt_price(stop_price)}`**（`-{sig['stop_pct']:.2f}%`，预计风险 `{sizing['risk_money']:.1f} {unit}`，不含跳空滑点）｜{partial_r:.1f}R分批锁盈位 `{fmt_price(tp_target)}`",
             f"- **模拟盘回执**：已建仓｜当前持仓 `{len(acc['positions'])}` 笔｜可用 `{acc['cash']:.1f} {unit}`",
         ],
     )
+    return True
 
 
 def format_pf_ratio(df: pd.DataFrame) -> str:
@@ -1577,16 +1700,22 @@ def main() -> None:
         time.sleep(0.15)
 
     us_entry_open = is_us_stock_entry_time(cfg)
+    us_win = cfg["strategy"].get("us_stock_entry_window_ny", ["10:15", "15:30"])
     if not us_entry_open:
-        print(f"[OKX美股] 当前美东时间 {now_ny().strftime('%a %H:%M')}，非美股常规盘开仓窗口（09:45–15:30），仅盯已有持仓。")
+        print(f"[OKX美股] 当前美东时间 {now_ny().strftime('%a %H:%M')}，非美股常规盘开仓窗口（{us_win[0]}–{us_win[1]}），仅盯已有持仓。")
 
-    us_min_stop = float(cfg["strategy"].get("min_stop_pct_okx_us_stock", 0.8))
+    us_min_stop = float(cfg["strategy"].get("min_stop_pct_okx_us_stock", 1.8))
     base_allow_short = bool(cfg["accounts"]["okx"]["allow_short"])
+    max_new_per_run = int(cfg["accounts"]["okx"].get("max_new_entries_per_run_per_market", 2))
 
     for market, target_list in [("okx_us_stock", us_targets), ("okx_crypto", crypto_targets)]:
         if market == "okx_us_stock" and not us_entry_open:
             continue
+        new_entries_this_run = 0
         for inst_id, src_tag in target_list:
+            if max_new_per_run > 0 and new_entries_this_run >= max_new_per_run:
+                print(f"[{market}] 本轮已达单轮新开仓上限（{max_new_per_run} 笔），跳过剩余扫描防同向集中拥挤。")
+                break
             if inst_id in portfolio["okx"]["positions"] or inst_id in closed_this_run:
                 continue
             if market == "okx_us_stock" and not is_us_stock_entry_time(cfg):
@@ -1606,7 +1735,8 @@ def main() -> None:
                     min_sp = us_min_stop if market == "okx_us_stock" else 0.0
                     sig = evaluate_entry_signal(df_1h, df_4h, allow_short_here, cfg, min_stop_pct=min_sp)
                     if sig:
-                        open_paper_position(portfolio, "okx", market, inst_id, base_sym, src_tag, sig, cfg, asset_type="perp")
+                        if open_paper_position(portfolio, "okx", market, inst_id, base_sym, src_tag, sig, cfg, asset_type="perp"):
+                            new_entries_this_run += 1
             except Exception as exc:
                 print(f"[OKX扫描异常跳过] {inst_id}: {exc}")
             time.sleep(0.15)
