@@ -107,10 +107,87 @@ def count_trading_days(start_dt: datetime, end_dt: datetime, market: str = "a_sh
 
 
 # ==================== 微信 PushPlus 推送模块 ====================
-def send_wechat_push(title: str, lines: List[str]) -> None:
+def format_positions_snapshot_lines(portfolio: Dict[str, Any]) -> List[str]:
+    """生成可直接附在微信推送末尾的当前持仓与盈亏明细 Markdown 表格。"""
+    if not isinstance(portfolio, dict):
+        return []
+
+    mkt_label = {"a_share": "A股", "okx_us_stock": "OKX美股", "okx_crypto": "OKX币圈"}
+    mkt_order = {"a_share": 0, "okx_us_stock": 1, "okx_crypto": 2}
+
+    summary_lines: List[str] = ["", "---", "### 当前持仓与盈亏明细", ""]
+    table_rows: List[Tuple[int, str, str]] = []
+
+    for acc_key, acc_cn, unit, short_unit in (
+        ("a_share", "A股账户", "元", "元"),
+        ("okx", "OKX账户", "USDT", "U"),
+    ):
+        acc = portfolio.get(acc_key)
+        if not isinstance(acc, dict):
+            continue
+        positions = acc.get("positions") or {}
+        init_cap = float(acc.get("initial_capital", 0.0))
+        cash = float(acc.get("cash", 0.0))
+        realized = float(acc.get("realized_pnl", 0.0))
+        unrl_sum = sum(float(p.get("unrealized_pnl", 0.0)) for p in positions.values())
+        equity = cash + sum(
+            float(p.get("margin_used", 0.0)) + float(p.get("unrealized_pnl", 0.0))
+            for p in positions.values()
+        )
+        total_ret_pct = ((equity - init_cap) / init_cap * 100.0) if init_cap > 0 else 0.0
+        summary_lines.append(
+            f"- **{acc_cn}**：权益 `{equity:,.2f} {unit}`（累计 `{total_ret_pct:+.2f}%`｜已实现 `{realized:+.2f}`｜浮盈亏 `{unrl_sum:+.2f}`｜持仓 `{len(positions)}` 笔）"
+        )
+
+        for sym, pos in positions.items():
+            mkt = str(pos.get("market") or ("a_share" if acc_key == "a_share" else "okx_crypto"))
+            raw_name = re.sub(r"\s+", "", str(pos.get("name") or sym)).replace("|", "/")
+            side_cn = "多" if pos.get("side") == "long" else "空"
+            lev = float(pos.get("leverage", 1.0))
+            lev_txt = f"{int(round(lev))}x" if acc_key == "okx" and lev > 1.0 else ""
+            half_txt = "·余半" if pos.get("partial_tp_done") else ""
+            tag_txt = f"{raw_name}({side_cn}{lev_txt}{half_txt})"
+
+            entry_p = float(pos.get("entry_price", 0.0))
+            last_p = float(pos.get("last_price", entry_p))
+            stop_p = float(pos.get("trail_stop", pos.get("init_stop", 0.0)))
+            lock_icon = "🔒" if pos.get("be_moved") else ""
+
+            unrl = float(pos.get("unrealized_pnl", 0.0))
+            margin = float(pos.get("margin_used", 0.0))
+            ret_pct = (unrl / margin * 100.0) if margin > 0 else 0.0
+
+            row_md = (
+                f"| {mkt_label.get(mkt, mkt)} | {tag_txt} "
+                f"| {fmt_price(entry_p)} → {fmt_price(last_p)} "
+                f"| {fmt_price(stop_p)}{lock_icon} "
+                f"| {unrl:+.2f} {short_unit} ({ret_pct:+.2f}%) |"
+            )
+            table_rows.append((mkt_order.get(mkt, 9), str(sym), row_md))
+
+    if table_rows:
+        table_rows.sort(key=lambda x: (x[0], x[1]))
+        summary_lines.extend(
+            [
+                "",
+                "| 市场 | 标的(方向) | 成本 → 现价 | 止损位 | 浮盈亏(收益%) |",
+                "| :--- | :--- | :--- | :--- | ---: |",
+            ]
+        )
+        summary_lines.extend(r[2] for r in table_rows)
+    else:
+        summary_lines.extend(["", "> 当前空仓（A股 0 笔｜OKX 0 笔）"])
+
+    return summary_lines
+
+
+def send_wechat_push(title: str, lines: List[str], portfolio: Optional[Dict[str, Any]] = None) -> None:
     token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
+    body_lines = list(lines)
+    if portfolio is not None:
+        body_lines.extend(format_positions_snapshot_lines(portfolio))
     footer = f"\n\n> 扫描时间：{now_bj().strftime('%Y-%m-%d %H:%M:%S')} (UTC+8) ｜ v3 模拟盘已同步"
-    md_content = "\n".join(lines) + footer
+    md_content = "\n".join(body_lines) + footer
 
     if not token:
         if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
@@ -1462,6 +1539,7 @@ def manage_open_position(
                         f"- **半仓落袋**：净盈亏 **`{'+' if p_net >= 0 else ''}{p_net:.2f} {unit}`**（保证金收益 `{p_rom:+.2f}%`，已扣税费）",
                         f"- **剩余仓位**：名义 `{rem_notional:.0f} {unit}`｜止损已锁至 **`{fmt_price(pos['trail_stop'])}`**（覆盖手续费与滑点，开启阶梯移动止盈）",
                     ],
+                    portfolio=portfolio,
                 )
                 return
 
@@ -1474,6 +1552,7 @@ def manage_open_position(
                     f"- **当前价**：`{fmt_price(price)}`（浮盈 `+{pnl_ratio*100:.2f}%` / `{cur_r:.2f}R`）",
                     f"- **动作建议**：已达 {partial_r:.1f}R 利润，止损已移至 **`{fmt_price(pos['trail_stop'])}`**（覆盖手续费），开启阶梯移动止盈。",
                 ],
+                portfolio=portfolio,
             )
         return
 
@@ -1515,6 +1594,7 @@ def manage_open_position(
             f"- **模拟盘结算**：净盈亏 **`{'+' if net_pnl >= 0 else ''}{net_pnl:.2f} {unit}`**（保证金收益率 `{ret_margin_pct:+.2f}%`，已扣税费）",
             f"- **累计已实现**：`{acc['realized_pnl']:+.2f} {unit}`｜可用资金 `{acc['cash']:.2f} {unit}`",
         ],
+        portfolio=portfolio,
     )
 
 
@@ -1580,6 +1660,7 @@ def open_paper_position(
             f"- **风控执行**：现价 `{fmt_price(price)}`｜硬止损 **`{fmt_price(stop_price)}`**（`-{sig['stop_pct']:.2f}%`，预计风险 `{sizing['risk_money']:.1f} {unit}`，不含跳空滑点）｜{partial_r:.1f}R分批锁盈位 `{fmt_price(tp_target)}`",
             f"- **模拟盘回执**：已建仓｜当前持仓 `{len(acc['positions'])}` 笔｜可用 `{acc['cash']:.1f} {unit}`",
         ],
+        portfolio=portfolio,
     )
     return True
 
@@ -1617,6 +1698,7 @@ def generate_weekly_report(portfolio: Dict[str, Any]) -> None:
                 f"- **A股账户净值**：`{calc_account_equity(portfolio['a_share']):.2f} 元`｜持仓 `{len(portfolio['a_share']['positions'])}` 笔",
                 f"- **OKX账户净值**：`{calc_account_equity(portfolio['okx']):.2f} USDT`｜持仓 `{len(portfolio['okx']['positions'])}` 笔",
             ],
+            portfolio=portfolio,
         )
         return
 
@@ -1664,7 +1746,7 @@ def generate_weekly_report(portfolio: Dict[str, Any]) -> None:
         lines.append(f"- `{cat}`：{len(grp)} 笔｜均收益 `{grp['return_on_margin_pct'].mean():+.2f}%`")
 
     WEEKLY_REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
-    send_wechat_push("【超短策略模拟盘·复盘周报】", lines)
+    send_wechat_push("【超短策略模拟盘·复盘周报】", lines, portfolio=portfolio)
 
 
 def main() -> None:
@@ -1681,6 +1763,7 @@ def main() -> None:
                 "- **风控与时区**：单笔保证金封顶 `20%` + 美东时区自动冬夏令时 + 交易日时间止损 + 逐仓穿仓封底",
                 "- **大盘共振**：SPY / BTC 4H 多头暂停逆势做空，多空支撑压力位对称计算",
             ],
+            portfolio=portfolio,
         )
         save_portfolio(portfolio)
         return
