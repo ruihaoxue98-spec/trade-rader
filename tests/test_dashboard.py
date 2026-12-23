@@ -88,26 +88,57 @@ class TestDashboard(unittest.TestCase):
         readme = self.tmp / "README.md"
         readme.write_text("# My Custom Title\n\n自定义说明顶部\n\n<!-- DASHBOARD:START -->\nold\n<!-- DASHBOARD:END -->\n\n自定义说明底部\n", encoding="utf-8")
         live_pf = json.loads(Path("data/paper_portfolio.json").read_text(encoding="utf-8"))
-        # 复制真实 trades_history.csv 进行端到端测试
+        # 复制真实 trades_history.csv 进行端到端测试（关闭外网拉取，保证单测快速离线可复现）
         (self.tmp / "data" / "trades_history.csv").write_text(
             Path("data/trades_history.csv").read_text(encoding="utf-8-sig"),
             encoding="utf-8-sig",
         )
-        payload = dashboard.refresh_dashboard(live_pf, base_dir=self.tmp)
+        payload = dashboard.refresh_dashboard(live_pf, base_dir=self.tmp, fetch_tracks=False)
 
         updated_readme = readme.read_text(encoding="utf-8")
         self.assertIn("自定义说明顶部", updated_readme)
         self.assertIn("自定义说明底部", updated_readme)
         self.assertIn("data/charts/equity_okx.svg", updated_readme)
         self.assertIn("data/charts/equity_a_share.svg", updated_readme)
+        self.assertIn("方向/杠杆", updated_readme)
         self.assertNotIn("\nold\n", updated_readme)
 
         json_out = self.tmp / "docs" / "dashboard_data.json"
         self.assertTrue(json_out.exists())
+        self.assertTrue((self.tmp / "docs" / "trade_tracks.json").exists())
         loaded = json.loads(json_out.read_text(encoding="utf-8"))
         self.assertEqual(loaded["overall"]["count"], payload["overall"]["count"])
         self.assertTrue((self.tmp / "data" / "charts" / "equity_okx.svg").exists())
         self.assertTrue((self.tmp / "data" / "charts" / "equity_a_share.svg").exists())
+
+    def test_compute_trade_excursions_long_and_short(self) -> None:
+        # 做空案例：入场 100，名义 5000，保证金 1000 (5x)
+        # 含开仓前毛刺(09:45)与平仓后毛刺(11:15)，均应被窗口严格排除
+        trade_short = {
+            "market": "okx_crypto",
+            "side": "short",
+            "entry_time": "2026-12-22 10:00",
+            "close_time": "2026-12-22 11:00",
+            "entry_price": 100.0,
+            "exit_price": 99.5,
+            "notional": 5000.0,
+            "margin_used": 1000.0,
+        }
+        bars = [
+            ["2026-12-22 09:45", 100.0, 120.0, 80.0, 100.0],  # 开仓前，忽略
+            ["2026-12-22 10:00", 100.0, 101.0, 96.0, 97.0],   # 持仓内：先涨到101(-50)跌到96(+200)
+            ["2026-12-22 10:15", 97.0, 100.5, 97.0, 99.8],    # 持仓内：从峰值+200回撤到100.5(-25) -> 回撤225
+            ["2026-12-22 10:30", 99.8, 100.0, 99.0, 99.5],    # 持仓内
+            ["2026-12-22 11:00", 99.5, 130.0, 70.0, 110.0],   # 平仓后，忽略
+        ]
+        exc = dashboard.compute_trade_excursions(trade_short, bars, "15m")
+        self.assertAlmostEqual(exc["mfe_pnl"], 200.0, places=2)
+        self.assertAlmostEqual(exc["mfe_pct"], 20.0, places=2)
+        self.assertAlmostEqual(exc["mfe_price"], 96.0, places=4)
+        self.assertAlmostEqual(exc["mae_pnl"], -50.0, places=2)
+        self.assertAlmostEqual(exc["mae_pct"], -5.0, places=2)
+        self.assertAlmostEqual(exc["max_dd_pnl"], 250.0, places=2)
+        self.assertAlmostEqual(exc["max_dd_pct"], 25.0, places=2)
 
 
 if __name__ == "__main__":

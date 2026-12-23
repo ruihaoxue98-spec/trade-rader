@@ -62,6 +62,9 @@ jobs:
           if [ -f docs/dashboard_data.json ]; then
             git add docs/dashboard_data.json
           fi
+          if [ -f docs/trade_tracks.json ]; then
+            git add docs/trade_tracks.json
+          fi
           if ! git diff --staged --quiet; then
             git commit -m "chore: update paper portfolio and trades [skip ci]"
             pushed=0

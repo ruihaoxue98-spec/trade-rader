@@ -1151,6 +1151,7 @@ def normalize_portfolio(pf: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, An
             sp = float(pos.get("init_stop", ep * 0.97))
             pos.setdefault("last_price", ep)
             pos.setdefault("extreme_price", float(pos.get("last_price", ep)))
+            pos.setdefault("adverse_price", min(ep, float(pos.get("last_price", ep))) if pos.get("side") == "long" else max(ep, float(pos.get("last_price", ep))))
             pos.setdefault("trail_stop", sp)
             pos.setdefault("init_risk", abs(ep - sp))
             pos.setdefault("be_moved", False)
@@ -1360,6 +1361,8 @@ def manage_open_position(
     pnl_ratio = (price - entry_price) / entry_price if side == "long" else (entry_price - price) / entry_price
     pos["unrealized_pnl"] = round(max(notional * pnl_ratio, -margin_used), 2)
     pos["last_price"] = price
+    prev_adv = float(pos.get("adverse_price", entry_price))
+    pos["adverse_price"] = min(prev_adv, price) if side == "long" else max(prev_adv, price)
 
     entry_dt = datetime.fromisoformat(pos["entry_time"])
     now_dt = now_bj()
@@ -1630,7 +1633,7 @@ def open_paper_position(
         "market": market, "name": name, "asset_type": asset_type,
         "side": sig["side"], "entry_tag": sig["tag"],
         "entry_time": now_bj().isoformat(), "last_checked_ts": int(time.time() * 1000), "entry_price": price, "last_price": price,
-        "extreme_price": price, "init_stop": stop_price, "trail_stop": stop_price,
+        "extreme_price": price, "adverse_price": price, "init_stop": stop_price, "trail_stop": stop_price,
         "init_risk": init_risk, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
         "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
         "unrealized_pnl": 0.0, "entry_rr": round(sig["rr"], 2),

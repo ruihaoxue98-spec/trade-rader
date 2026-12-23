@@ -13,6 +13,9 @@ import json
 import math
 import os
 import re
+import time
+import urllib.parse
+import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +24,11 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = Path(__file__).resolve().parent
 BJ_TZ = ZoneInfo("Asia/Shanghai")
+OKX_DOMAINS = ("https://www.okx.com", "https://aws.okx.com")
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Referer": "https://finance.sina.com.cn/",
+}
 
 EQUITY_FIELDNAMES = [
     "timestamp",
@@ -121,23 +129,35 @@ def load_trades(trades_csv_path: Path) -> List[Dict[str, Any]]:
     if not trades_csv_path.exists() or trades_csv_path.stat().st_size == 0:
         return []
     rows: List[Dict[str, Any]] = []
+    seen_ids: Dict[str, int] = {}
     with open(trades_csv_path, "r", encoding="utf-8-sig", newline="") as f:
         for raw in csv.DictReader(f):
             if not raw.get("symbol"):
                 continue
             exit_reason = str(raw.get("exit_reason") or "").strip()
             exit_cat = str(raw.get("exit_category") or "").strip() or exit_reason.split("(")[0].strip()
-            close_dt = _parse_dt(raw.get("close_time"))
+            close_time = str(raw.get("close_time") or "").strip()
+            entry_time = str(raw.get("entry_time") or "").strip()
+            symbol = str(raw.get("symbol") or "").strip()
+            raw_tid = str(raw.get("trade_id") or "").strip() or f"{symbol}|{entry_time}|{close_time}"
+            if raw_tid in seen_ids:
+                seen_ids[raw_tid] += 1
+                tid = f"{raw_tid}#{seen_ids[raw_tid]}"
+            else:
+                seen_ids[raw_tid] = 0
+                tid = raw_tid
+            close_dt = _parse_dt(close_time)
             rows.append(
                 {
-                    "close_time": str(raw.get("close_time") or "").strip(),
+                    "trade_id": tid,
+                    "close_time": close_time,
                     "close_dt": close_dt,
                     "market": str(raw.get("market") or "").strip(),
-                    "symbol": str(raw.get("symbol") or "").strip(),
-                    "name": re.sub(r"\s+", "", str(raw.get("name") or raw.get("symbol") or "")),
+                    "symbol": symbol,
+                    "name": re.sub(r"\s+", "", str(raw.get("name") or symbol)),
                     "side": str(raw.get("side") or "").strip(),
                     "entry_tag": str(raw.get("entry_tag") or "").strip(),
-                    "entry_time": str(raw.get("entry_time") or "").strip(),
+                    "entry_time": entry_time,
                     "entry_price": _safe_float(raw.get("entry_price")),
                     "exit_price": _safe_float(raw.get("exit_price")),
                     "leverage": _safe_float(raw.get("leverage"), 1.0),
@@ -526,6 +546,307 @@ def _collect_open_positions(portfolio: Dict[str, Any]) -> List[Dict[str, Any]]:
     return items
 
 
+def _http_get_json(url: str, timeout: int = 12) -> Any:
+    req = urllib.request.Request(url, headers=HTTP_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+
+def _a_share_prefix(code: str) -> str:
+    c = re.sub(r"\D", "", str(code)).zfill(6)
+    if c.startswith(("5", "6", "9")) and not c.startswith("92"):
+        return f"sh{c}"
+    if c.startswith(("4", "8", "92")):
+        return f"bj{c}"
+    return f"sz{c}"
+
+
+def _bar_duration_ms(bar: str) -> int:
+    mapping = {
+        "5m": 5 * 60 * 1000,
+        "15m": 15 * 60 * 1000,
+        "m15": 15 * 60 * 1000,
+        "1H": 60 * 60 * 1000,
+        "m60": 60 * 60 * 1000,
+        "4H": 4 * 60 * 60 * 1000,
+    }
+    return mapping.get(bar, 15 * 60 * 1000)
+
+
+def _choose_okx_bar(hold_hours: float) -> str:
+    if hold_hours <= 6.0:
+        return "5m"
+    if hold_hours <= 20.0:
+        return "15m"
+    if hold_hours <= 85.0:
+        return "1H"
+    return "4H"
+
+
+def _fetch_okx_trade_candles(
+    symbol: str, entry_dt: datetime, close_dt: datetime, hold_hours: float
+) -> Tuple[str, List[List[Any]]]:
+    bar = _choose_okx_bar(hold_hours)
+    bar_ms = _bar_duration_ms(bar)
+    pad_ms = bar_ms * 3
+    start_ms = int(entry_dt.timestamp() * 1000) - pad_ms
+    end_ms = int(close_dt.timestamp() * 1000) + pad_ms
+
+    merged: Dict[int, List[Any]] = {}
+    for endpoint in ("/api/v5/market/history-candles", "/api/v5/market/candles"):
+        params = urllib.parse.urlencode(
+            {
+                "instId": symbol,
+                "bar": bar,
+                "after": str(end_ms),
+                "before": str(start_ms),
+                "limit": "100",
+            }
+        )
+        fetched = False
+        for domain in OKX_DOMAINS:
+            try:
+                j = _http_get_json(f"{domain}{endpoint}?{params}", timeout=10)
+                if isinstance(j, dict) and j.get("code") == "0":
+                    for row in j.get("data") or []:
+                        if len(row) < 5:
+                            continue
+                        ts_ms = int(row[0])
+                        if start_ms - bar_ms <= ts_ms <= end_ms + bar_ms:
+                            ts_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=BJ_TZ).strftime("%Y-%m-%d %H:%M")
+                            merged[ts_ms] = [
+                                ts_str,
+                                round(float(row[1]), 6),
+                                round(float(row[2]), 6),
+                                round(float(row[3]), 6),
+                                round(float(row[4]), 6),
+                            ]
+                    fetched = True
+                    break
+            except Exception:
+                continue
+        # 若 history-candles 已覆盖到平仓时刻，无需再请求 candles
+        if fetched and merged and max(merged.keys()) >= int(close_dt.timestamp() * 1000) - bar_ms:
+            break
+
+    bars = [merged[k] for k in sorted(merged.keys())]
+    return bar, bars
+
+
+def _fetch_a_share_trade_candles(
+    symbol: str, entry_dt: datetime, close_dt: datetime, hold_hours: float
+) -> Tuple[str, List[List[Any]]]:
+    bar = "m15" if hold_hours <= 16.0 else "m60"
+    bar_ms = _bar_duration_ms(bar)
+    pad_ms = bar_ms * 3
+    start_ms = int(entry_dt.timestamp() * 1000) - pad_ms
+    end_ms = int(close_dt.timestamp() * 1000) + pad_ms
+    sym = _a_share_prefix(symbol)
+
+    raw_rows: List[Any] = []
+    for host in ("https://ifzq.gtimg.cn", "https://web.ifzq.gtimg.cn"):
+        try:
+            url = f"{host}/appstock/app/kline/mkline?param={sym},{bar},,120"
+            j = _http_get_json(url, timeout=10)
+            node = (j.get("data") or {}).get(sym) or {}
+            raw_rows = node.get(bar) or []
+            if raw_rows:
+                break
+        except Exception:
+            continue
+
+    bars: List[List[Any]] = []
+    for row in raw_rows:
+        if len(row) < 5:
+            continue
+        s = str(row[0]).strip()
+        if len(s) == 12 and s.isdigit():
+            ts_str = f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}"
+        else:
+            ts_str = s[:16]
+        dt = _parse_dt(ts_str)
+        if not dt:
+            continue
+        ts_ms = int(dt.timestamp() * 1000)
+        if start_ms <= ts_ms <= end_ms:
+            bars.append(
+                [
+                    dt.strftime("%Y-%m-%d %H:%M"),
+                    round(float(row[1]), 6),
+                    round(float(row[3]), 6),
+                    round(float(row[4]), 6),
+                    round(float(row[2]), 6),
+                ]
+            )
+    return ("15m" if bar == "m15" else "1H"), bars
+
+
+def compute_trade_excursions(
+    trade: Dict[str, Any], bars: List[List[Any]], bar_label: str = "15m"
+) -> Dict[str, Any]:
+    """
+    计算单笔已平仓交易在持仓窗口 [entry_time, close_time] 内的：
+    - 最大浮盈 (MFE): mfe_pnl / mfe_pct / mfe_price / mfe_time
+    - 最大浮亏 (MAE): mae_pnl / mae_pct / mae_price / mae_time
+    - 持仓最大回撤 (从持仓峰值浮盈回落的最大幅度): max_dd_pnl / max_dd_pct
+    严格限制只统计落在 [entry_time, close_time] 内部的完整 K 线 + 精确入场/平仓端点，避免把开仓前或平仓后的影线混入极值。
+    """
+    entry_p = _safe_float(trade.get("entry_price"))
+    exit_p = _safe_float(trade.get("exit_price"), entry_p)
+    notional = _safe_float(trade.get("notional"))
+    margin = max(_safe_float(trade.get("margin_used")), 1e-9)
+    side = str(trade.get("side") or "long")
+    entry_time = str(trade.get("entry_time") or "")
+    close_time = str(trade.get("close_time") or "")
+    entry_dt = _parse_dt(entry_time)
+    close_dt = _parse_dt(close_time)
+    is_a_share = trade.get("market") == "a_share"
+    bar_ms = _bar_duration_ms(bar_label)
+
+    def pnl_at(price: float) -> float:
+        if entry_p <= 0:
+            return 0.0
+        ratio = (price - entry_p) / entry_p if side == "long" else (entry_p - price) / entry_p
+        return notional * ratio
+
+    # 收集持仓期间的有序 (ts, fav_price, adv_price)
+    steps: List[Tuple[str, float, float]] = [(entry_time, entry_p, entry_p)]
+    if entry_dt and close_dt and bars:
+        e_ms = int(entry_dt.timestamp() * 1000)
+        c_ms = int(close_dt.timestamp() * 1000)
+        for b in bars:
+            b_dt = _parse_dt(b[0])
+            if not b_dt:
+                continue
+            b_ms = int(b_dt.timestamp() * 1000)
+            # OKX 时间戳是 K 线开盘时刻，A 股腾讯时间戳是 K 线收盘时刻
+            if is_a_share:
+                in_window = (b_ms - bar_ms >= e_ms) and (b_ms <= c_ms)
+            else:
+                in_window = (b_ms >= e_ms) and (b_ms + bar_ms <= c_ms)
+            if in_window:
+                h_p, l_p = float(b[2]), float(b[3])
+                fav_p, adv_p = (h_p, l_p) if side == "long" else (l_p, h_p)
+                steps.append((b[0], fav_p, adv_p))
+    steps.append((close_time, exit_p, exit_p))
+
+    mfe_pnl = 0.0
+    mfe_price = entry_p
+    mfe_time = entry_time
+    mae_pnl = 0.0
+    mae_price = entry_p
+    mae_time = entry_time
+    running_peak = 0.0
+    max_dd_pnl = 0.0
+
+    for ts_s, fav_p, adv_p in steps:
+        p_fav = pnl_at(fav_p)
+        p_adv = pnl_at(adv_p)
+        if p_fav > mfe_pnl:
+            mfe_pnl = p_fav
+            mfe_price = fav_p
+            mfe_time = ts_s
+        if p_adv < mae_pnl:
+            mae_pnl = p_adv
+            mae_price = adv_p
+            mae_time = ts_s
+        if p_fav > running_peak:
+            running_peak = p_fav
+        dd_here = running_peak - p_adv
+        if dd_here > max_dd_pnl:
+            max_dd_pnl = dd_here
+
+    return {
+        "mfe_pnl": round(mfe_pnl, 2),
+        "mfe_pct": round(mfe_pnl / margin * 100.0, 2),
+        "mfe_price": round(mfe_price, 6),
+        "mfe_time": mfe_time,
+        "mae_pnl": round(mae_pnl, 2),
+        "mae_pct": round(mae_pnl / margin * 100.0, 2),
+        "mae_price": round(mae_price, 6),
+        "mae_time": mae_time,
+        "max_dd_pnl": round(max_dd_pnl, 2),
+        "max_dd_pct": round(max_dd_pnl / margin * 100.0, 2),
+    }
+
+
+def sync_trade_tracks(
+    trades: List[Dict[str, Any]],
+    tracks_path: Path,
+    fetch_missing: bool = True,
+    max_fetch_per_run: int = 25,
+) -> Dict[str, Any]:
+    """
+    同步并缓存每笔已平仓交易的开仓到平仓 K 线轨迹与极值统计（data/trade_tracks.json）。
+    已缓存的交易直接复用（零重复请求），新平仓交易自动拉取并增量持久化。
+    """
+    tracks: Dict[str, Any] = {}
+    if tracks_path.exists() and tracks_path.stat().st_size > 0:
+        try:
+            loaded = json.loads(tracks_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                tracks = loaded
+        except Exception:
+            tracks = {}
+
+    dirty = False
+    fetched_cnt = 0
+    for t in trades:
+        tid = t["trade_id"]
+        entry = tracks.get(tid)
+        if entry is None and fetch_missing and fetched_cnt < max_fetch_per_run:
+            entry_dt = _parse_dt(t.get("entry_time"))
+            close_dt = _parse_dt(t.get("close_time"))
+            bar_label = "15m"
+            bars: List[List[Any]] = []
+            if entry_dt and close_dt:
+                try:
+                    if t["market"] == "a_share":
+                        bar_label, bars = _fetch_a_share_trade_candles(
+                            t["symbol"], entry_dt, close_dt, t["hold_hours"]
+                        )
+                    else:
+                        bar_label, bars = _fetch_okx_trade_candles(
+                            t["symbol"], entry_dt, close_dt, t["hold_hours"]
+                        )
+                    fetched_cnt += 1
+                    time.sleep(0.12)
+                except Exception as exc:
+                    print(f"[Trade Track Fetch Warning] {tid}: {exc}")
+            exc_metrics = compute_trade_excursions(t, bars, bar_label)
+            entry = {
+                "bar": bar_label,
+                "bars": bars,
+                **exc_metrics,
+            }
+            tracks[tid] = entry
+            dirty = True
+
+        if entry is not None:
+            t["track_bar"] = entry.get("bar", "")
+            t["has_track"] = bool(entry.get("bars"))
+            for k in (
+                "mfe_pnl", "mfe_pct", "mfe_price", "mfe_time",
+                "mae_pnl", "mae_pct", "mae_price", "mae_time",
+                "max_dd_pnl", "max_dd_pct",
+            ):
+                t[k] = entry.get(k)
+        else:
+            fallback = compute_trade_excursions(t, [], "15m")
+            t["track_bar"] = ""
+            t["has_track"] = False
+            t.update(fallback)
+
+    if dirty or not tracks_path.exists():
+        tracks_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = tracks_path.with_suffix(".json.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(tracks, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp_path, tracks_path)
+
+    return tracks
+
+
 def build_dashboard_payload(
     portfolio: Dict[str, Any],
     trades: List[Dict[str, Any]],
@@ -593,7 +914,7 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     trades = payload["trades"]
 
     lines: List[str] = [
-        f"> 最后同步：**{payload['updated_at']}** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（需开启 GitHub Pages /docs）](https://ruihaoxue98-spec.github.io/trade-rader/)",
+        f"> 最后同步：**{payload['updated_at']}** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)",
         "",
         "## 账户总览",
         "",
@@ -663,17 +984,21 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     if trades:
         lines.extend(
             [
-                "| 平仓时间 | 市场 | 标的 | 方向 | 买点 | 离场原因 | 持仓(h) | 净盈亏 | 收益% |",
+                "| 平仓时间 | 市场 | 标的 | 方向/杠杆 | 买点 | 离场原因 | 最高浮盈 / 最大浮亏 | 最大回撤 | 净盈亏 (收益%) |",
                 "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: |",
             ]
         )
         for t in trades[:15]:
             unit = "元" if t["market"] == "a_share" else "U"
             side_cn = "多" if t["side"] == "long" else "空"
+            lev_txt = f"{int(round(t['leverage']))}x"
+            mfe_str = f"+{t['mfe_pnl']:.1f}" if t.get("mfe_pnl") is not None else "—"
+            mae_str = f"{t['mae_pnl']:.1f}" if t.get("mae_pnl") is not None else "—"
+            dd_str = f"-{t['max_dd_pnl']:.1f} ({t['max_dd_pct']:.1f}%)" if t.get("max_dd_pnl") is not None else "—"
             lines.append(
-                f"| {t['close_time']} | {MARKET_LABELS.get(t['market'], t['market'])} | {t['name']} | {side_cn} "
-                f"| {t['entry_tag']} | {t['exit_reason']} | {t['hold_hours']:.1f} "
-                f"| `{t['net_pnl']:+.2f} {unit}` | `{t['return_on_margin_pct']:+.2f}%` |"
+                f"| {t['close_time']} | {MARKET_LABELS.get(t['market'], t['market'])} | {t['name']} | {side_cn} `{lev_txt}` "
+                f"| {t['entry_tag']} | {t['exit_reason']} | `{mfe_str}` / `{mae_str}` {unit} | `{dd_str}` "
+                f"| `{t['net_pnl']:+.2f} {unit}` (`{t['return_on_margin_pct']:+.2f}%`) |"
             )
     else:
         lines.append("> 暂无已平仓记录")
@@ -711,11 +1036,16 @@ def export_dashboard_json(payload: Dict[str, Any], out_path: Path) -> None:
     os.replace(tmp_path, out_path)
 
 
-def refresh_dashboard(portfolio: Dict[str, Any], base_dir: Path = BASE_DIR) -> Dict[str, Any]:
-    """一键刷新：净值历史 CSV + 双账户 SVG 曲线 + README 看板 + GitHub Pages 数据 JSON。"""
+def refresh_dashboard(
+    portfolio: Dict[str, Any],
+    base_dir: Path = BASE_DIR,
+    fetch_tracks: bool = True,
+) -> Dict[str, Any]:
+    """一键刷新：净值历史 CSV + 单笔走势与极值缓存 + 双账户 SVG 曲线 + README 看板 + GitHub Pages 数据 JSON。"""
     data_dir = base_dir / "data"
     charts_dir = data_dir / "charts"
     trades = load_trades(data_dir / "trades_history.csv")
+    tracks = sync_trade_tracks(trades, data_dir / "trade_tracks.json", fetch_missing=fetch_tracks)
     equity_rows = sync_equity_history(portfolio, trades, data_dir / "equity_history.csv")
 
     a_init = _safe_float((portfolio.get("a_share") or {}).get("initial_capital"), 300000.0)
@@ -738,6 +1068,13 @@ def refresh_dashboard(portfolio: Dict[str, Any], base_dir: Path = BASE_DIR) -> D
     payload = build_dashboard_payload(portfolio, trades, equity_rows)
     update_readme_dashboard(payload, base_dir / "README.md")
     export_dashboard_json(payload, base_dir / "docs" / "dashboard_data.json")
+    # 同步导出压缩版单笔走势缓存供 GitHub Pages 弹窗按需加载
+    docs_tracks = base_dir / "docs" / "trade_tracks.json"
+    docs_tracks.parent.mkdir(parents=True, exist_ok=True)
+    tmp_tracks = docs_tracks.with_suffix(".json.tmp")
+    with open(tmp_tracks, "w", encoding="utf-8") as f:
+        json.dump(tracks, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp_tracks, docs_tracks)
     return payload
 
 
