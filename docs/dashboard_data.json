@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-23 17:55:58 CST",
+  "updated_at": "2026-12-23 18:00:58 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
     "count": 21,
@@ -39,15 +39,15 @@
     },
     "okx": {
       "initial_capital": 7500.0,
-      "cash": 6912.27,
-      "used_margin": 0,
+      "cash": 5884.46,
+      "used_margin": 1027.81,
       "realized_pnl": -587.73,
-      "unrealized_pnl": 0,
+      "unrealized_pnl": 0.0,
       "equity": 6912.27,
       "total_pnl": -587.73,
       "return_pct": -7.84,
-      "margin_util_pct": 0.0,
-      "open_positions": 0,
+      "margin_util_pct": 14.87,
+      "open_positions": 1,
       "max_drawdown_pct": 12.16,
       "max_drawdown_abs": 957.13,
       "peak_equity": 7869.4,
@@ -137,6 +137,31 @@
       "return_on_margin_pct": 0.68,
       "currency": "CNY",
       "short_unit": "元"
+    },
+    {
+      "account": "okx",
+      "market": "okx_crypto",
+      "market_label": "OKX币圈",
+      "symbol": "TRUMP-USDT-SWAP",
+      "name": "TRUMP",
+      "side": "long",
+      "entry_tag": "买点A-顺势回踩",
+      "entry_time": "2026-12-23 18:00",
+      "entry_price": 0.7657,
+      "last_price": 0.7657,
+      "trail_stop": 0.748534861499347,
+      "init_stop": 0.748534861499347,
+      "be_moved": false,
+      "partial_tp_done": false,
+      "step_lock_level": 0,
+      "leverage": 3.0,
+      "notional": 3083.42,
+      "margin_used": 1027.81,
+      "weight_pct": 14.9,
+      "unrealized_pnl": 0.0,
+      "return_on_margin_pct": 0.0,
+      "currency": "USDT",
+      "short_unit": "U"
     }
   ],
   "equity_history": [
@@ -720,8 +745,19 @@
       "a_share_positions": 3,
       "okx_equity": 6912.27,
       "okx_realized": -587.73,
-      "okx_unrealized": 0,
+      "okx_unrealized": 0.0,
       "okx_positions": 0
+    },
+    {
+      "timestamp": "2026-12-23 18:00",
+      "a_share_equity": 299525.29,
+      "a_share_realized": 0.0,
+      "a_share_unrealized": -474.71,
+      "a_share_positions": 3,
+      "okx_equity": 6912.27,
+      "okx_realized": -587.73,
+      "okx_unrealized": 0.0,
+      "okx_positions": 1
     }
   ],
   "stats": {
