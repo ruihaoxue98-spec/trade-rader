@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-24 07:20:55 CST",
+  "updated_at": "2026-12-24 07:25:56 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
     "count": 28,
@@ -42,10 +42,10 @@
       "cash": 6500.82,
       "used_margin": 439.74,
       "realized_pnl": -559.44,
-      "unrealized_pnl": 47.58,
-      "equity": 6988.14,
-      "total_pnl": -511.86,
-      "return_pct": -6.82,
+      "unrealized_pnl": 51.97,
+      "equity": 6992.53,
+      "total_pnl": -507.47,
+      "return_pct": -6.77,
       "margin_util_pct": 6.29,
       "open_positions": 1,
       "max_drawdown_pct": 12.53,
@@ -148,8 +148,8 @@
       "entry_tag": "买点A-顺势回踩",
       "entry_time": "2026-12-24 00:21",
       "entry_price": 150.28,
-      "last_price": 155.7,
-      "trail_stop": 151.26437499301213,
+      "last_price": 156.2,
+      "trail_stop": 151.7083065949964,
       "init_stop": 146.3425000279515,
       "be_moved": true,
       "partial_tp_done": true,
@@ -158,8 +158,8 @@
       "notional": 1319.23,
       "margin_used": 439.74,
       "weight_pct": 6.3,
-      "unrealized_pnl": 47.58,
-      "return_on_margin_pct": 10.82,
+      "unrealized_pnl": 51.97,
+      "return_on_margin_pct": 11.82,
       "currency": "USDT",
       "short_unit": "U"
     }
@@ -1593,6 +1593,17 @@
       "okx_equity": 6982.61,
       "okx_realized": -559.44,
       "okx_unrealized": 42.05,
+      "okx_positions": 1
+    },
+    {
+      "timestamp": "2026-12-24 07:25",
+      "a_share_equity": 299525.29,
+      "a_share_realized": 0.0,
+      "a_share_unrealized": -474.71,
+      "a_share_positions": 3,
+      "okx_equity": 6992.53,
+      "okx_realized": -559.44,
+      "okx_unrealized": 51.97,
       "okx_positions": 1
     }
   ],
