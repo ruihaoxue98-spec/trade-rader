@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T07:05:43.550409+08:00",
+  "updated_at": "2026-12-24T07:10:46.660451+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1800.0,
@@ -82,8 +82,8 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 6020.34,
-    "realized_pnl": -600.17,
+    "cash": 6500.82,
+    "realized_pnl": -559.44,
     "positions": {
       "ANTHROPIC-USDT-SWAP": {
         "market": "okx_crypto",
@@ -94,19 +94,19 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798063200000,
         "entry_price": 150.28,
-        "last_price": 154.62,
-        "extreme_price": 154.68,
+        "last_price": 155.07,
+        "extreme_price": 155.07,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
-        "trail_stop": 146.3425000279515,
+        "trail_stop": 151.26437499301213,
         "init_risk": 3.9374999720484993,
-        "be_moved": false,
-        "partial_tp_done": false,
+        "be_moved": true,
+        "partial_tp_done": true,
         "step_lock_level": 0,
-        "notional": 2638.46,
-        "margin_used": 879.49,
+        "notional": 1319.23,
+        "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 76.2,
+        "unrealized_pnl": 42.05,
         "entry_rr": 2.0
       }
     }
