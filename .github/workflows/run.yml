@@ -58,7 +58,10 @@ jobs:
           fi
           git config user.name "trade-radar-bot"
           git config user.email "trade-radar-bot@users.noreply.github.com"
-          git add data/
+          git add data/ README.md
+          if [ -f docs/dashboard_data.json ]; then
+            git add docs/dashboard_data.json
+          fi
           if ! git diff --staged --quiet; then
             git commit -m "chore: update paper portfolio and trades [skip ci]"
             pushed=0

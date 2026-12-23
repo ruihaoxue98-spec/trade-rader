@@ -1878,6 +1878,11 @@ def main() -> None:
             portfolio["last_weekly_report_week"] = iso_week
 
     save_portfolio(portfolio)
+    try:
+        import dashboard
+        dashboard.refresh_dashboard(portfolio, BASE_DIR)
+    except Exception as exc:
+        print(f"[Dashboard Refresh Warning] {exc}")
     print("本轮扫描与模拟盘记账完成。")
 
 
