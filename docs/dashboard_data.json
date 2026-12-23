@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-23 23:45:47 CST",
+  "updated_at": "2026-12-23 23:50:56 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
     "count": 24,
@@ -1106,6 +1106,17 @@
       "okx_equity": 6913.04,
       "okx_realized": -586.96,
       "okx_unrealized": 0.0,
+      "okx_positions": 0
+    },
+    {
+      "timestamp": "2026-12-23 23:50",
+      "a_share_equity": 299525.29,
+      "a_share_realized": 0.0,
+      "a_share_unrealized": -474.71,
+      "a_share_positions": 3,
+      "okx_equity": 6913.04,
+      "okx_realized": -586.96,
+      "okx_unrealized": 0,
       "okx_positions": 0
     }
   ],
