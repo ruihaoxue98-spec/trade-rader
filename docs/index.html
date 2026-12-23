@@ -1047,10 +1047,29 @@
     async function loadDashboard() {
       const statusEl = document.getElementById('sync-status');
       statusEl.textContent = '正在同步最新数据...';
+      const ts = Date.now();
+      const isGithubPages = location.hostname.endsWith('.github.io');
+      const candidates = isGithubPages
+        ? [
+            `https://raw.githubusercontent.com/ruihaoxue98-spec/trade-rader/main/docs/dashboard_data.json?t=${ts}`,
+            `./dashboard_data.json?t=${ts}`,
+          ]
+        : [`./dashboard_data.json?t=${ts}`];
       try {
-        const resp = await fetch(`./dashboard_data.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        STATE.data = await resp.json();
+        let loaded = null;
+        let lastErr = null;
+        for (const url of candidates) {
+          try {
+            const resp = await fetch(url, { cache: 'no-store' });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            loaded = await resp.json();
+            break;
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!loaded) throw lastErr || new Error('无法获取数据');
+        STATE.data = loaded;
         statusEl.textContent = `最后同步：${STATE.data.updated_at} ｜ 累计平仓 ${STATE.data.overall.count} 笔 ｜ 在仓 ${STATE.data.positions.length} 笔`;
         renderAccountCards();
         renderChart();
