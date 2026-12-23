@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T02:26:00.032804+08:00",
+  "updated_at": "2026-12-24T02:31:06.783762+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1800.0,
@@ -82,8 +82,8 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 4528.63,
-    "realized_pnl": -586.96,
+    "cash": 4997.78,
+    "realized_pnl": -534.92,
     "positions": {
       "ANTHROPIC-USDT-SWAP": {
         "market": "okx_crypto",
@@ -94,7 +94,7 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798045200000,
         "entry_price": 150.28,
-        "last_price": 151.81,
+        "last_price": 151.79,
         "extreme_price": 152.76,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -106,7 +106,7 @@
         "notional": 2638.46,
         "margin_used": 879.49,
         "leverage": 3.0,
-        "unrealized_pnl": 26.86,
+        "unrealized_pnl": 26.51,
         "entry_rr": 2.0
       },
       "WLD-USDT-SWAP": {
@@ -118,7 +118,7 @@
         "entry_time": "2026-12-24T02:01:09.995662+08:00",
         "last_checked_ts": 1798048869995,
         "entry_price": 0.2651,
-        "last_price": 0.2638,
+        "last_price": 0.265,
         "extreme_price": 0.2651,
         "adverse_price": 0.258,
         "init_stop": 0.25595225491095835,
@@ -130,7 +130,7 @@
         "notional": 2012.09,
         "margin_used": 670.7,
         "leverage": 3.0,
-        "unrealized_pnl": -9.87,
+        "unrealized_pnl": -0.76,
         "entry_rr": 2.0
       },
       "ENA-USDT-SWAP": {
@@ -142,19 +142,19 @@
         "entry_time": "2026-12-24T02:05:56.975190+08:00",
         "last_checked_ts": 1798049156975,
         "entry_price": 0.12774,
-        "last_price": 0.1294,
-        "extreme_price": 0.1294,
+        "last_price": 0.13318,
+        "extreme_price": 0.13318,
         "adverse_price": 0.12773,
         "init_stop": 0.12422653805303437,
-        "trail_stop": 0.12422653805303437,
+        "trail_stop": 0.1286183654867414,
         "init_risk": 0.0035134619469656264,
-        "be_moved": false,
-        "partial_tp_done": false,
+        "be_moved": true,
+        "partial_tp_done": true,
         "step_lock_level": 0,
-        "notional": 2502.67,
-        "margin_used": 834.22,
+        "notional": 1251.33,
+        "margin_used": 417.11,
         "leverage": 3.0,
-        "unrealized_pnl": 32.52,
+        "unrealized_pnl": 53.29,
         "entry_rr": 2.0
       }
     }
