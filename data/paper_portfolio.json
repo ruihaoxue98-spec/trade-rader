@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T02:35:55.905639+08:00",
+  "updated_at": "2026-12-24T02:40:55.084772+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1800.0,
@@ -94,7 +94,7 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798045200000,
         "entry_price": 150.28,
-        "last_price": 151.28,
+        "last_price": 151.8,
         "extreme_price": 152.76,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -106,7 +106,7 @@
         "notional": 2638.46,
         "margin_used": 879.49,
         "leverage": 3.0,
-        "unrealized_pnl": 17.56,
+        "unrealized_pnl": 26.69,
         "entry_rr": 2.0
       },
       "WLD-USDT-SWAP": {
@@ -118,7 +118,7 @@
         "entry_time": "2026-12-24T02:01:09.995662+08:00",
         "last_checked_ts": 1798048869995,
         "entry_price": 0.2651,
-        "last_price": 0.263,
+        "last_price": 0.2633,
         "extreme_price": 0.2651,
         "adverse_price": 0.258,
         "init_stop": 0.25595225491095835,
@@ -130,7 +130,7 @@
         "notional": 2012.09,
         "margin_used": 670.7,
         "leverage": 3.0,
-        "unrealized_pnl": -15.94,
+        "unrealized_pnl": -13.66,
         "entry_rr": 2.0
       },
       "ENA-USDT-SWAP": {
@@ -142,7 +142,7 @@
         "entry_time": "2026-12-24T02:05:56.975190+08:00",
         "last_checked_ts": 1798049156975,
         "entry_price": 0.12774,
-        "last_price": 0.13132,
+        "last_price": 0.13194,
         "extreme_price": 0.13318,
         "adverse_price": 0.12773,
         "init_stop": 0.12422653805303437,
@@ -154,7 +154,7 @@
         "notional": 1251.33,
         "margin_used": 417.11,
         "leverage": 3.0,
-        "unrealized_pnl": 35.07,
+        "unrealized_pnl": 41.14,
         "entry_rr": 2.0
       }
     }
