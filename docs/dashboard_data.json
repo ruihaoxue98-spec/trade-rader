@@ -1,16 +1,16 @@
 {
-  "updated_at": "2026-12-23 15:20:47 CST",
+  "updated_at": "2026-12-23 15:25:42 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
-    "count": 20,
+    "count": 21,
     "wins": 8,
-    "losses": 12,
-    "win_rate_pct": 40.0,
-    "avg_ret_pct": -3.08,
-    "net_pnl": -514.19,
-    "fee": 111.27,
-    "profit_factor": 0.5,
-    "profit_factor_str": "0.50"
+    "losses": 13,
+    "win_rate_pct": 38.1,
+    "avg_ret_pct": -3.47,
+    "net_pnl": -587.73,
+    "fee": 113.24,
+    "profit_factor": 0.47,
+    "profit_factor_str": "0.47"
   },
   "accounts": {
     "a_share": {
@@ -39,27 +39,27 @@
     },
     "okx": {
       "initial_capital": 7500.0,
-      "cash": 6328.93,
-      "used_margin": 656.88,
-      "realized_pnl": -514.19,
-      "unrealized_pnl": -60.63,
-      "equity": 6925.18,
-      "total_pnl": -574.82,
-      "return_pct": -7.66,
-      "margin_util_pct": 9.49,
-      "open_positions": 1,
-      "max_drawdown_pct": 12.0,
-      "max_drawdown_abs": 944.22,
+      "cash": 6912.27,
+      "used_margin": 0,
+      "realized_pnl": -587.73,
+      "unrealized_pnl": 0,
+      "equity": 6912.27,
+      "total_pnl": -587.73,
+      "return_pct": -7.84,
+      "margin_util_pct": 0.0,
+      "open_positions": 0,
+      "max_drawdown_pct": 12.16,
+      "max_drawdown_abs": 957.13,
       "peak_equity": 7869.4,
-      "count": 20,
+      "count": 21,
       "wins": 8,
-      "losses": 12,
-      "win_rate_pct": 40.0,
-      "avg_ret_pct": -3.08,
-      "net_pnl": -514.19,
-      "fee": 111.27,
-      "profit_factor": 0.5,
-      "profit_factor_str": "0.50"
+      "losses": 13,
+      "win_rate_pct": 38.1,
+      "avg_ret_pct": -3.47,
+      "net_pnl": -587.73,
+      "fee": 113.24,
+      "profit_factor": 0.47,
+      "profit_factor_str": "0.47"
     }
   },
   "positions": [
@@ -137,31 +137,6 @@
       "return_on_margin_pct": 0.68,
       "currency": "CNY",
       "short_unit": "元"
-    },
-    {
-      "account": "okx",
-      "market": "okx_crypto",
-      "market_label": "OKX币圈",
-      "symbol": "SOXS-USDT-SWAP",
-      "name": "SOXS",
-      "side": "long",
-      "entry_tag": "买点A-顺势回踩",
-      "entry_time": "2026-12-23 11:01",
-      "entry_price": 39.65,
-      "last_price": 38.43,
-      "trail_stop": 38.24143690930781,
-      "init_stop": 38.24143690930781,
-      "be_moved": false,
-      "partial_tp_done": false,
-      "step_lock_level": 0,
-      "leverage": 3.0,
-      "notional": 1970.63,
-      "margin_used": 656.88,
-      "weight_pct": 9.5,
-      "unrealized_pnl": -60.63,
-      "return_on_margin_pct": -9.23,
-      "currency": "USDT",
-      "short_unit": "U"
     }
   ],
   "equity_history": [
@@ -626,6 +601,17 @@
       "okx_realized": -514.19,
       "okx_unrealized": -60.63,
       "okx_positions": 1
+    },
+    {
+      "timestamp": "2026-12-23 15:25",
+      "a_share_equity": 299525.29,
+      "a_share_realized": 0.0,
+      "a_share_unrealized": -474.71,
+      "a_share_positions": 3,
+      "okx_equity": 6912.27,
+      "okx_realized": -587.73,
+      "okx_unrealized": 0,
+      "okx_positions": 0
     }
   ],
   "stats": {
@@ -659,29 +645,29 @@
       "okx_crypto": {
         "label": "OKX币圈",
         "unit": "USDT",
-        "count": 5,
+        "count": 6,
         "wins": 2,
-        "losses": 3,
-        "win_rate_pct": 40.0,
-        "avg_ret_pct": -3.49,
-        "net_pnl": -152.7,
-        "fee": 23.35,
-        "profit_factor": 0.38,
-        "profit_factor_str": "0.38"
+        "losses": 4,
+        "win_rate_pct": 33.3,
+        "avg_ret_pct": -4.77,
+        "net_pnl": -226.24,
+        "fee": 25.32,
+        "profit_factor": 0.29,
+        "profit_factor_str": "0.29"
       }
     },
     "by_entry_tag": [
       {
         "tag": "买点A-顺势回踩",
-        "count": 11,
+        "count": 12,
         "wins": 6,
-        "losses": 5,
-        "win_rate_pct": 54.5,
-        "avg_ret_pct": -0.13,
-        "net_pnl": 86.6,
-        "fee": 76.38,
-        "profit_factor": 1.22,
-        "profit_factor_str": "1.22"
+        "losses": 6,
+        "win_rate_pct": 50.0,
+        "avg_ret_pct": -1.05,
+        "net_pnl": 13.06,
+        "fee": 78.35,
+        "profit_factor": 1.03,
+        "profit_factor_str": "1.03"
       },
       {
         "tag": "买点B-放量突破",
@@ -723,13 +709,13 @@
     "by_exit_category": [
       {
         "category": "初始硬止损",
-        "count": 11,
+        "count": 12,
         "wins": 0,
-        "losses": 11,
+        "losses": 12,
         "win_rate_pct": 0.0,
-        "avg_ret_pct": -9.47,
-        "net_pnl": -1022.12,
-        "fee": 55.55,
+        "avg_ret_pct": -9.62,
+        "net_pnl": -1095.66,
+        "fee": 57.52,
         "profit_factor": 0.0,
         "profit_factor_str": "0.00"
       },
@@ -760,6 +746,28 @@
     ]
   },
   "trades": [
+    {
+      "close_time": "2026-12-23 15:25",
+      "market": "okx_crypto",
+      "symbol": "SOXS-USDT-SWAP",
+      "name": "SOXS",
+      "side": "long",
+      "entry_tag": "买点A-顺势回踩",
+      "entry_time": "2026-12-23 11:01",
+      "entry_price": 39.65,
+      "exit_price": 38.21,
+      "leverage": 3.0,
+      "notional": 1970.63,
+      "margin_used": 656.88,
+      "hold_hours": 4.4,
+      "exit_category": "初始硬止损",
+      "exit_reason": "初始硬止损",
+      "gross_pnl": -71.57,
+      "fee": 1.97,
+      "net_pnl": -73.54,
+      "return_on_margin_pct": -11.2,
+      "entry_rr": "2.0"
+    },
     {
       "close_time": "2026-12-23 13:40",
       "market": "okx_us_stock",
