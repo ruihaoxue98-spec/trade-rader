@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-24 00:16:05 CST",
+  "updated_at": "2026-12-24 00:21:16 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
     "count": 24,
@@ -39,15 +39,15 @@
     },
     "okx": {
       "initial_capital": 7500.0,
-      "cash": 6913.04,
-      "used_margin": 0,
+      "cash": 6033.55,
+      "used_margin": 879.49,
       "realized_pnl": -586.96,
-      "unrealized_pnl": 0,
+      "unrealized_pnl": 0.0,
       "equity": 6913.04,
       "total_pnl": -586.96,
       "return_pct": -7.83,
-      "margin_util_pct": 0.0,
-      "open_positions": 0,
+      "margin_util_pct": 12.72,
+      "open_positions": 1,
       "max_drawdown_pct": 12.41,
       "max_drawdown_abs": 976.46,
       "peak_equity": 7869.4,
@@ -137,6 +137,31 @@
       "return_on_margin_pct": 0.68,
       "currency": "CNY",
       "short_unit": "元"
+    },
+    {
+      "account": "okx",
+      "market": "okx_crypto",
+      "market_label": "OKX币圈",
+      "symbol": "ANTHROPIC-USDT-SWAP",
+      "name": "ANTHROPIC",
+      "side": "long",
+      "entry_tag": "买点A-顺势回踩",
+      "entry_time": "2026-12-24 00:21",
+      "entry_price": 150.28,
+      "last_price": 150.28,
+      "trail_stop": 146.3425000279515,
+      "init_stop": 146.3425000279515,
+      "be_moved": false,
+      "partial_tp_done": false,
+      "step_lock_level": 0,
+      "leverage": 3.0,
+      "notional": 2638.46,
+      "margin_used": 879.49,
+      "weight_pct": 12.7,
+      "unrealized_pnl": 0.0,
+      "return_on_margin_pct": 0.0,
+      "currency": "USDT",
+      "short_unit": "U"
     }
   ],
   "equity_history": [
@@ -1129,6 +1154,17 @@
       "okx_realized": -586.96,
       "okx_unrealized": 0.0,
       "okx_positions": 0
+    },
+    {
+      "timestamp": "2026-12-24 00:21",
+      "a_share_equity": 299525.29,
+      "a_share_realized": 0.0,
+      "a_share_unrealized": -474.71,
+      "a_share_positions": 3,
+      "okx_equity": 6913.04,
+      "okx_realized": -586.96,
+      "okx_unrealized": 0.0,
+      "okx_positions": 1
     }
   ],
   "stats": {

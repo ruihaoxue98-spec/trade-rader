@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T00:16:05.247410+08:00",
+  "updated_at": "2026-12-24T00:21:16.591119+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1800.0,
@@ -82,9 +82,34 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 6913.04,
+    "cash": 6033.55,
     "realized_pnl": -586.96,
-    "positions": {}
+    "positions": {
+      "ANTHROPIC-USDT-SWAP": {
+        "market": "okx_crypto",
+        "name": "ANTHROPIC",
+        "asset_type": "perp",
+        "side": "long",
+        "entry_tag": "买点A-顺势回踩",
+        "entry_time": "2026-12-24T00:21:13.071457+08:00",
+        "last_checked_ts": 1798042873071,
+        "entry_price": 150.28,
+        "last_price": 150.28,
+        "extreme_price": 150.28,
+        "adverse_price": 150.28,
+        "init_stop": 146.3425000279515,
+        "trail_stop": 146.3425000279515,
+        "init_risk": 3.9374999720484993,
+        "be_moved": false,
+        "partial_tp_done": false,
+        "step_lock_level": 0,
+        "notional": 2638.46,
+        "margin_used": 879.49,
+        "leverage": 3.0,
+        "unrealized_pnl": 0.0,
+        "entry_rr": 2.0
+      }
+    }
   },
   "signal_history": {
     "NVDA-USDT-SWAP": "1797609600000.0",
@@ -101,7 +126,8 @@
     "601088": "1797922800000",
     "000858": "1797922800000",
     "SOXS-USDT-SWAP": "1797991200000.0",
-    "TRUMP-USDT-SWAP": "1798016400000.0"
+    "TRUMP-USDT-SWAP": "1798016400000.0",
+    "ANTHROPIC-USDT-SWAP": "1798038000000.0"
   },
   "last_weekly_report_week": "2026-W51",
   "pending_trades": []
