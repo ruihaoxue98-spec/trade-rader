@@ -8,7 +8,40 @@ import monitor
 
 class TestWeChatPositionsTable(unittest.TestCase):
     def test_snapshot_table_with_live_portfolio(self) -> None:
-        pf = json.loads(Path("data/paper_portfolio.json").read_text(encoding="utf-8"))
+        pf = {
+            "a_share": {
+                "initial_capital": 300000.0,
+                "cash": 1800.0,
+                "realized_pnl": 0.0,
+                "positions": {
+                    "000333": {
+                        "market": "a_share", "name": "美的集团", "side": "long",
+                        "entry_price": 94.57, "last_price": 94.2, "trail_stop": 93.39,
+                        "be_moved": False, "partial_tp_done": False,
+                        "margin_used": 105000.0, "leverage": 1.0, "unrealized_pnl": -410.81,
+                    },
+                    "000858": {
+                        "market": "a_share", "name": "五 粮 液", "side": "long",
+                        "entry_price": 77.5, "last_price": 76.5, "trail_stop": 76.55,
+                        "be_moved": False, "partial_tp_done": False,
+                        "margin_used": 88200.0, "leverage": 1.0, "unrealized_pnl": -1138.06,
+                    },
+                },
+            },
+            "okx": {
+                "initial_capital": 7500.0,
+                "cash": 6251.35,
+                "realized_pnl": -524.25,
+                "positions": {
+                    "META-USDT-SWAP": {
+                        "market": "okx_us_stock", "name": "META", "side": "long",
+                        "entry_price": 727.74, "last_price": 733.26, "trail_stop": 730.53,
+                        "be_moved": True, "partial_tp_done": True,
+                        "margin_used": 724.4, "leverage": 5.0, "unrealized_pnl": 27.47,
+                    },
+                },
+            },
+        }
         lines = monitor.format_positions_snapshot_lines(pf)
         text = "\n".join(lines)
         self.assertIn("### 当前持仓与盈亏明细", text)
@@ -16,7 +49,6 @@ class TestWeChatPositionsTable(unittest.TestCase):
         # 名称中的空格应被清洗（如 "五 粮 液" -> "五粮液"）
         self.assertIn("五粮液(多)", text)
         self.assertIn("美的集团(多)", text)
-        self.assertIn("中国神华(多)", text)
         # OKX 半仓锁盈标记
         self.assertIn("META(多5x·余半)", text)
         self.assertIn("🔒", text)
