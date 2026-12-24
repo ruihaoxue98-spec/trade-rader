@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T18:15:37.206332+08:00",
+  "updated_at": "2026-12-24T18:20:44.916489+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1775.26,
@@ -94,7 +94,7 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798102800000,
         "entry_price": 150.28,
-        "last_price": 156.84,
+        "last_price": 156.52,
         "extreme_price": 157.14,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -106,7 +106,7 @@
         "notional": 1319.23,
         "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 57.59,
+        "unrealized_pnl": 54.78,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -118,7 +118,7 @@
         "entry_time": "2026-12-24T14:00:58.224461+08:00",
         "last_checked_ts": 1798102800000,
         "entry_price": 47679.9,
-        "last_price": 48242.3,
+        "last_price": 48191.0,
         "extreme_price": 48283.3,
         "adverse_price": 47577.2,
         "init_stop": 47087.95076678145,
@@ -130,7 +130,7 @@
         "notional": 4187.41,
         "margin_used": 1395.8,
         "leverage": 3.0,
-        "unrealized_pnl": 49.39,
+        "unrealized_pnl": 44.89,
         "entry_rr": 3.21
       },
       "ETH-USDT-SWAP": {
@@ -142,7 +142,7 @@
         "entry_time": "2026-12-24T14:00:59.619289+08:00",
         "last_checked_ts": 1798102800000,
         "entry_price": 1542.94,
-        "last_price": 1569.83,
+        "last_price": 1567.62,
         "extreme_price": 1573.98,
         "adverse_price": 1539.92,
         "init_stop": 1521.6643322202792,
@@ -154,7 +154,7 @@
         "notional": 2093.71,
         "margin_used": 697.9,
         "leverage": 3.0,
-        "unrealized_pnl": 36.49,
+        "unrealized_pnl": 33.49,
         "entry_rr": 1.96
       },
       "ENA-USDT-SWAP": {
@@ -166,8 +166,8 @@
         "entry_time": "2026-12-24T17:15:44.983014+08:00",
         "last_checked_ts": 1798103744983,
         "entry_price": 0.13186,
-        "last_price": 0.13246,
-        "extreme_price": 0.13246,
+        "last_price": 0.13286,
+        "extreme_price": 0.13286,
         "adverse_price": 0.13005,
         "init_stop": 0.12818616033276056,
         "trail_stop": 0.12818616033276056,
@@ -178,7 +178,7 @@
         "notional": 2550.49,
         "margin_used": 850.16,
         "leverage": 3.0,
-        "unrealized_pnl": 11.61,
+        "unrealized_pnl": 19.34,
         "entry_rr": 2.0
       }
     }
