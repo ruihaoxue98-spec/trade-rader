@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-24 07:55:38 CST",
+  "updated_at": "2026-12-24 08:00:58 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "overall": {
     "count": 28,
@@ -42,10 +42,10 @@
       "cash": 6500.82,
       "used_margin": 439.74,
       "realized_pnl": -559.44,
-      "unrealized_pnl": 35.29,
-      "equity": 6975.85,
-      "total_pnl": -524.15,
-      "return_pct": -6.99,
+      "unrealized_pnl": 37.84,
+      "equity": 6978.4,
+      "total_pnl": -521.6,
+      "return_pct": -6.95,
       "margin_util_pct": 6.3,
       "open_positions": 1,
       "max_drawdown_pct": 12.53,
@@ -148,7 +148,7 @@
       "entry_tag": "买点A-顺势回踩",
       "entry_time": "2026-12-24 00:21",
       "entry_price": 150.28,
-      "last_price": 154.3,
+      "last_price": 154.59,
       "trail_stop": 151.7083065949964,
       "init_stop": 146.3425000279515,
       "be_moved": true,
@@ -158,8 +158,8 @@
       "notional": 1319.23,
       "margin_used": 439.74,
       "weight_pct": 6.3,
-      "unrealized_pnl": 35.29,
-      "return_on_margin_pct": 8.03,
+      "unrealized_pnl": 37.84,
+      "return_on_margin_pct": 8.61,
       "currency": "USDT",
       "short_unit": "U"
     }
