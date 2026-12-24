@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T15:55:38.748427+08:00",
+  "updated_at": "2026-12-24T16:01:01.994237+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1775.26,
@@ -92,9 +92,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
-        "last_checked_ts": 1798092000000,
+        "last_checked_ts": 1798095600000,
         "entry_price": 150.28,
-        "last_price": 156.2,
+        "last_price": 155.79,
         "extreme_price": 156.58,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -106,7 +106,7 @@
         "notional": 1319.23,
         "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 51.97,
+        "unrealized_pnl": 48.37,
         "entry_rr": 2.0
       },
       "BTC-USDT-SWAP": {
@@ -116,9 +116,9 @@
         "side": "long",
         "entry_tag": "买点B-放量突破",
         "entry_time": "2026-12-24T14:00:58.224461+08:00",
-        "last_checked_ts": 1798092058224,
+        "last_checked_ts": 1798095600000,
         "entry_price": 47679.9,
-        "last_price": 47809.2,
+        "last_price": 47823.9,
         "extreme_price": 47883.8,
         "adverse_price": 47577.2,
         "init_stop": 47087.95076678145,
@@ -130,7 +130,7 @@
         "notional": 4187.41,
         "margin_used": 1395.8,
         "leverage": 3.0,
-        "unrealized_pnl": 11.36,
+        "unrealized_pnl": 12.65,
         "entry_rr": 3.21
       },
       "ETH-USDT-SWAP": {
@@ -140,10 +140,10 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-24T14:00:59.619289+08:00",
-        "last_checked_ts": 1798092059619,
+        "last_checked_ts": 1798095600000,
         "entry_price": 1542.94,
-        "last_price": 1551.34,
-        "extreme_price": 1553.01,
+        "last_price": 1554.24,
+        "extreme_price": 1554.24,
         "adverse_price": 1539.92,
         "init_stop": 1521.6643322202792,
         "trail_stop": 1521.6643322202792,
@@ -154,7 +154,7 @@
         "notional": 4187.41,
         "margin_used": 1395.8,
         "leverage": 3.0,
-        "unrealized_pnl": 22.8,
+        "unrealized_pnl": 30.67,
         "entry_rr": 1.96
       }
     }
