@@ -1,10 +1,10 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T09:25:39.473743+08:00",
+  "updated_at": "2026-12-24T09:30:59.589239+08:00",
   "a_share": {
     "initial_capital": 300000.0,
-    "cash": 1800.0,
-    "realized_pnl": 0.0,
+    "cash": 88763.22,
+    "realized_pnl": -1236.78,
     "positions": {
       "000333": {
         "market": "a_share",
@@ -13,9 +13,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-23T09:36:01.015712+08:00",
-        "last_checked_ts": 1797989761015,
+        "last_checked_ts": 1798005600000,
         "entry_price": 94.57,
-        "last_price": 94.68,
+        "last_price": 94.8,
         "extreme_price": 94.8,
         "init_stop": 93.39183123585654,
         "trail_stop": 93.39183123585654,
@@ -26,7 +26,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 122.13,
+        "unrealized_pnl": 255.37,
         "entry_rr": 1.72,
         "adverse_price": 94.57
       },
@@ -37,9 +37,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-23T09:36:03.956939+08:00",
-        "last_checked_ts": 1797989763956,
+        "last_checked_ts": 1798005600000,
         "entry_price": 51.62,
-        "last_price": 51.97,
+        "last_price": 51.88,
         "extreme_price": 51.97,
         "init_stop": 50.90691045742488,
         "trail_stop": 50.90691045742488,
@@ -50,33 +50,9 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 711.93,
+        "unrealized_pnl": 528.86,
         "entry_rr": 2.0,
         "adverse_price": 51.62
-      },
-      "000858": {
-        "market": "a_share",
-        "name": "五 粮 液",
-        "asset_type": "stock",
-        "side": "long",
-        "entry_tag": "买点A-顺势回踩",
-        "entry_time": "2026-12-23T09:41:00.386803+08:00",
-        "last_checked_ts": 1797990060386,
-        "entry_price": 77.5,
-        "last_price": 76.35,
-        "extreme_price": 77.5,
-        "init_stop": 76.55039145125954,
-        "trail_stop": 76.55039145125954,
-        "init_risk": 0.9496085487404571,
-        "be_moved": false,
-        "partial_tp_done": false,
-        "step_lock_level": 0,
-        "notional": 88200.0,
-        "margin_used": 88200.0,
-        "leverage": 1.0,
-        "unrealized_pnl": -1308.77,
-        "entry_rr": 2.0,
-        "adverse_price": 76.35
       }
     }
   },
@@ -94,7 +70,7 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798070400000,
         "entry_price": 150.28,
-        "last_price": 154.32,
+        "last_price": 153.69,
         "extreme_price": 156.2,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -106,7 +82,7 @@
         "notional": 1319.23,
         "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 35.47,
+        "unrealized_pnl": 29.93,
         "entry_rr": 2.0
       }
     }
