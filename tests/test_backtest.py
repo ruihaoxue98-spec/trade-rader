@@ -343,6 +343,107 @@ class TestBacktestIntegrity(unittest.TestCase):
         self.assertAlmostEqual(raw_st["pf_num"], 20.0, places=4)   # 未归一化会被人民币金额扭曲为 20.0
         self.assertAlmostEqual(norm_st["pf_num"], 0.50, places=4)  # 归一化后为 1% / 2% = 0.50
 
+    def test_group_b_smooth_tp_08r_narrow_and_15r_true_be(self):
+        """验证组B：0.8R平25%并将止损收窄至-0.5R(未真保本)；1.5R再平25%(余50%)并推真保本；2R/3R阶梯与组A一致。"""
+        base_ms = 1751328000000
+
+        def _make_df(last_close: float, last_low: float, last_high: float, n: int = 35):
+            rows = []
+            for i in range(n):
+                ts = base_ms + i * 3600_000
+                op = 100.0
+                cl = 100.0 if i < n - 1 else last_close
+                lo = 99.6 if i < n - 1 else last_low
+                hi = 100.4 if i < n - 1 else last_high
+                rows.append({"ts": ts, "open": op, "high": hi, "low": lo, "close": cl, "volume": 1000.0, "confirm": 1})
+            return pd.DataFrame(rows)
+
+        entry_dt = datetime.fromtimestamp((base_ms + 33 * 3600_000) / 1000.0, tz=monitor.BJ_TZ)
+        clock_box = {"bj": entry_dt + timedelta(hours=1)}
+        portfolio = backtest._make_empty_portfolio(self.cfg, entry_dt)
+        portfolio["okx"]["cash"] = 6500.0
+        # 入场 100，初始止损 98（init_risk = 2.0），初始仓位 notional=2000, margin=1000
+        portfolio["okx"]["positions"]["ETH-USDT-SWAP"] = {
+            "market": "okx_crypto", "name": "ETH", "asset_type": "perp", "side": "long",
+            "entry_tag": "买点A-顺势回踩", "entry_time": entry_dt.isoformat(),
+            "last_checked_ts": base_ms + 33 * 3600_000, "entry_price": 100.0, "last_price": 100.0,
+            "extreme_price": 100.0, "adverse_price": 100.0, "init_stop": 98.0, "trail_stop": 98.0,
+            "init_risk": 2.0, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
+            "notional": 2000.0, "margin_used": 1000.0, "init_notional": 2000.0, "init_margin": 1000.0,
+            "partial_1_done": False, "partial_2_done": False, "stop_tightened_08r": False,
+            "leverage": 2.0, "unrealized_pnl": 0.0, "entry_rr": 2.0,
+        }
+
+        closed_set = set()
+        with backtest.patched_monitor_runtime(clock_box):
+            # Step 1: 涨至 101.7 (+0.85R) -> 应平 25% (notional=500, margin=250)，止损收窄至 99.0 (-0.5R)，be_moved 仍为 False
+            df1 = _make_df(last_close=101.7, last_low=100.2, last_high=101.8, n=35)
+            backtest.manage_open_position_smooth_tp(portfolio, "okx", "ETH-USDT-SWAP", df1, self.cfg, closed_set)
+
+            pos = portfolio["okx"]["positions"]["ETH-USDT-SWAP"]
+            self.assertTrue(pos["partial_1_done"])
+            self.assertFalse(pos["partial_2_done"])
+            self.assertFalse(pos["be_moved"])
+            self.assertTrue(pos["stop_tightened_08r"])
+            self.assertAlmostEqual(pos["trail_stop"], 99.0, places=4)
+            self.assertAlmostEqual(pos["notional"], 1500.0, places=2)
+            self.assertAlmostEqual(pos["margin_used"], 750.0, places=2)
+            self.assertEqual(len(portfolio["pending_trades"]), 1)
+            self.assertEqual(portfolio["pending_trades"][0]["exit_reason"], "分批止盈(0.8R平25%)")
+
+            # Step 2: 继续涨至 103.2 (+1.6R) -> 应再平 25% (剩 50%: notional=1000, margin=500)，be_moved=True，真保本 >= 100.5
+            clock_box["bj"] = entry_dt + timedelta(hours=2)
+            df2 = _make_df(last_close=103.2, last_low=101.5, last_high=103.3, n=36)
+            backtest.manage_open_position_smooth_tp(portfolio, "okx", "ETH-USDT-SWAP", df2, self.cfg, closed_set)
+
+            pos = portfolio["okx"]["positions"]["ETH-USDT-SWAP"]
+            self.assertTrue(pos["partial_2_done"])
+            self.assertTrue(pos["partial_tp_done"])
+            self.assertTrue(pos["be_moved"])
+            self.assertGreaterEqual(pos["trail_stop"], 100.5)  # max(0.35%, 0.25R=0.5)
+            self.assertAlmostEqual(pos["notional"], 1000.0, places=2)
+            self.assertAlmostEqual(pos["margin_used"], 500.0, places=2)
+            self.assertEqual(len(portfolio["pending_trades"]), 2)
+            self.assertEqual(portfolio["pending_trades"][1]["exit_reason"], "分批止盈(1.5R平25%)")
+
+    def test_group_b_narrowed_stop_exit_at_minus_05r(self):
+        """验证组B在 0.8R 收窄止损至 -0.5R 后若反手下跌击穿 -0.5R，应在 -0.5R 止损剩余 75% 仓位。"""
+        base_ms = 1751328000000
+        entry_dt = datetime.fromtimestamp((base_ms + 33 * 3600_000) / 1000.0, tz=monitor.BJ_TZ)
+        clock_box = {"bj": entry_dt + timedelta(hours=1)}
+        portfolio = backtest._make_empty_portfolio(self.cfg, entry_dt)
+        portfolio["okx"]["positions"]["BTC-USDT-SWAP"] = {
+            "market": "okx_crypto", "name": "BTC", "asset_type": "perp", "side": "long",
+            "entry_tag": "买点B-放量突破", "entry_time": entry_dt.isoformat(),
+            "last_checked_ts": base_ms + 33 * 3600_000, "entry_price": 100.0, "last_price": 100.0,
+            "extreme_price": 100.0, "adverse_price": 100.0, "init_stop": 98.0, "trail_stop": 98.0,
+            "init_risk": 2.0, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
+            "notional": 2000.0, "margin_used": 1000.0, "init_notional": 2000.0, "init_margin": 1000.0,
+            "partial_1_done": False, "partial_2_done": False, "stop_tightened_08r": False,
+            "leverage": 2.0, "unrealized_pnl": 0.0, "entry_rr": 2.0,
+        }
+
+        def _make_df(n: int, c: float, lo: float, hi: float):
+            rows = [{"ts": base_ms + i * 3600_000, "open": 100.0, "high": 100.3, "low": 99.7, "close": 100.0, "volume": 1000.0, "confirm": 1} for i in range(n - 1)]
+            rows.append({"ts": base_ms + (n - 1) * 3600_000, "open": 100.0, "high": hi, "low": lo, "close": c, "volume": 1000.0, "confirm": 1})
+            return pd.DataFrame(rows)
+
+        closed_set = set()
+        with backtest.patched_monitor_runtime(clock_box):
+            # 1) 触及 0.85R -> 平 25% 且止损上移至 99.0 (-0.5R)
+            backtest.manage_open_position_smooth_tp(portfolio, "okx", "BTC-USDT-SWAP", _make_df(35, 101.7, 100.1, 101.8), self.cfg, closed_set)
+            # 2) 下一根回落击穿 99.0 (low=98.8, close=99.2) -> 应按 99.0 收窄硬止损平掉剩余 75%
+            clock_box["bj"] = entry_dt + timedelta(hours=2)
+            backtest.manage_open_position_smooth_tp(portfolio, "okx", "BTC-USDT-SWAP", _make_df(36, 99.2, 98.8, 101.0), self.cfg, closed_set)
+
+        self.assertNotIn("BTC-USDT-SWAP", portfolio["okx"]["positions"])
+        self.assertEqual(len(portfolio["pending_trades"]), 2)
+        stop_row = portfolio["pending_trades"][1]
+        self.assertEqual(stop_row["exit_category"], "初始硬止损")
+        self.assertEqual(stop_row["exit_reason"], "收窄硬止损(-0.5R)")
+        self.assertAlmostEqual(stop_row["exit_price"], 99.0, places=4)
+        self.assertAlmostEqual(stop_row["notional"], 1500.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

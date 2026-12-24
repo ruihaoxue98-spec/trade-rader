@@ -660,6 +660,248 @@ def _compute_24h_rebound(
     }
 
 
+def manage_open_position_smooth_tp(
+    portfolio: Dict[str, Any],
+    acc_key: str,
+    symbol: str,
+    df_ltf: pd.DataFrame,
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> None:
+    """
+    止盈 A/B 测试 · 组 B（平滑分批版）持仓管理引擎（不修改 monitor.py）：
+    - 0.8R：平初始仓位 25%，并将硬止损收窄至 -0.5R（不标为 be_moved，暂不开启吊灯追踪）；
+    - 1.5R：再平初始仓位 25%（剩余 50%），推动真保本（be_moved=True）并开启吊灯移动止盈；
+    - 其余 2R/3R 阶梯锁盈、吊灯追踪、鱼尾止盈、初始硬止损、时间止损与 A 股 T+1 规则
+      与 monitor.manage_open_position 保持 100% 一致。
+    """
+    acc = portfolio[acc_key]
+    pos = acc["positions"].get(symbol)
+    if not pos or len(df_ltf) < 25:
+        return
+
+    ltf = monitor.compute_indicators(df_ltf, cfg, same_slot_vol=(acc_key == "a_share"))
+    closed_df, price = monitor.split_confirmed_and_live(ltf)
+    if len(closed_df) < 20:
+        return
+    atr = float(closed_df.iloc[-1]["atr"])
+    side, entry_price = pos["side"], float(pos["entry_price"])
+    init_risk = float(pos["init_risk"])
+    notional, margin_used = float(pos["notional"]), float(pos["margin_used"])
+    init_notional = float(pos.get("init_notional", notional))
+    init_margin = float(pos.get("init_margin", margin_used))
+
+    pnl_ratio = (price - entry_price) / entry_price if side == "long" else (entry_price - price) / entry_price
+    pos["unrealized_pnl"] = round(max(notional * pnl_ratio, -margin_used), 2)
+    pos["last_price"] = price
+    prev_adv = float(pos.get("adverse_price", entry_price))
+    pos["adverse_price"] = min(prev_adv, price) if side == "long" else max(prev_adv, price)
+
+    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    now_dt = monitor.now_bj()
+    hours_held = (now_dt - entry_dt).total_seconds() / 3600.0
+
+    # A 股 T+1 提前拦截（与 monitor.py 完全一致）
+    is_t0_etf = (acc_key == "a_share") and monitor.is_a_share_t0_etf(symbol, str(pos.get("name", "")))
+    if acc_key == "a_share" and (not is_t0_etf) and entry_dt.date() == now_dt.date():
+        if side == "long":
+            pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+        else:
+            pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+        return
+
+    # 1) 保守顺序：先用上一轮旧止损价检验盘中 high/low 是否击穿止损
+    old_trail_stop = float(pos["trail_stop"])
+    entry_ms = int(entry_dt.timestamp() * 1000)
+    last_checked_ts = int(pos.get("last_checked_ts") or entry_ms)
+    check_after_ms = max(entry_ms, last_checked_ts)
+    intrabar_hit = False
+    latest_closed_ts = last_checked_ts
+    if "ts" in closed_df.columns and pd.api.types.is_numeric_dtype(closed_df["ts"]):
+        bar_open_ts = (closed_df["ts"] - 3600_000) if acc_key == "a_share" else closed_df["ts"]
+        latest_closed_ts = max(last_checked_ts, int(bar_open_ts.iloc[-1]))
+        new_bars = closed_df[bar_open_ts > check_after_ms]
+        if not new_bars.empty:
+            if side == "long" and float(new_bars["low"].min()) <= old_trail_stop:
+                intrabar_hit = True
+            elif side != "long" and float(new_bars["high"].max()) >= old_trail_stop:
+                intrabar_hit = True
+    pos["last_checked_ts"] = latest_closed_ts
+
+    # 2) 未盘中击穿止损时更新极值与组 B 分阶段锁盈/阶梯吊灯
+    s = cfg["strategy"]
+    be_buf_pct = float(s.get("be_buffer_pct", 0.35)) / 100.0
+    be_lock_r = float(s.get("be_lock_r_mult", 0.25))
+    lock_2r_floor = float(s.get("step_lock_2r_floor", 1.0))
+    lock_3r_floor = float(s.get("step_lock_3r_floor", 2.0))
+    trail_mult_base = float(s.get("trail_atr_mult", 2.0))
+    trail_mult_tight = float(s.get("trail_atr_mult_tight", 1.5))
+
+    stage1_r, stage1_ratio = 0.8, 0.25
+    stage2_r, stage2_ratio = 1.5, 0.25
+    stage1_stop_r = 0.5  # 收窄硬止损至 -0.5R
+
+    cur_r = 0.0
+    ext_r = 0.0
+    if not intrabar_hit:
+        if side == "long":
+            pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+            if init_risk > 0:
+                cur_r = (price - entry_price) / init_risk
+                ext_r = (float(pos["extreme_price"]) - entry_price) / init_risk
+            # 0.8R：止损收窄至 -0.5R
+            if ext_r >= stage1_r:
+                pos["stop_tightened_08r"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price - stage1_stop_r * init_risk)
+            # 1.5R：推真保本并开启吊灯
+            if ext_r >= stage2_r:
+                pos["be_moved"] = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + be_offset)
+            # 2R / 3R 阶梯与吊灯与组 A 完全一致
+            if ext_r >= 2.0 and lock_2r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
+            if pos["be_moved"]:
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = max(float(pos["trail_stop"]), float(pos["extreme_price"]) - atr * active_trail_mult)
+            stop_hit = price <= float(pos["trail_stop"])
+        else:
+            pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+            if init_risk > 0:
+                cur_r = (entry_price - price) / init_risk
+                ext_r = (entry_price - float(pos["extreme_price"])) / init_risk
+            if ext_r >= stage1_r:
+                pos["stop_tightened_08r"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price + stage1_stop_r * init_risk)
+            if ext_r >= stage2_r:
+                pos["be_moved"] = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - be_offset)
+            if ext_r >= 2.0 and lock_2r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
+            if pos["be_moved"]:
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = min(float(pos["trail_stop"]), float(pos["extreme_price"]) + atr * active_trail_mult)
+            stop_hit = price >= float(pos["trail_stop"])
+    else:
+        stop_hit = True
+
+    # 3) 鱼尾止盈 & 时间止损（与 monitor.py 完全一致）
+    min_sr_atr = float(s.get("min_sr_atr_dist", 1.0))
+    sup, res = monitor.calc_support_resistance(closed_df, price, atr, min_atr_dist=min_sr_atr)
+    fishtail_hit, fishtail_reason = monitor.check_fishtail(closed_df, side, res, sup, cfg)
+    fishtail_exit = fishtail_hit and pnl_ratio > 0.015
+
+    if pos["market"] in ("a_share", "okx_us_stock"):
+        max_td = int(s.get("max_hold_trading_days_stock", 3))
+        td_held = monitor.count_trading_days(entry_dt, now_dt, market=pos["market"])
+        time_stop_hit = (td_held >= max_td) and (not pos["be_moved"])
+        time_label = f"满{max_td}个交易日未脱离成本"
+    else:
+        max_h = int(s.get("max_hold_hours_crypto", 72))
+        time_stop_hit = (hours_held >= max_h) and (not pos["be_moved"])
+        time_label = f"满{max_h}h未脱离成本"
+
+    exit_category = None
+    exit_reason = None
+    if fishtail_exit:
+        exit_category = "鱼尾止盈"
+        exit_reason = f"鱼尾止盈({fishtail_reason})"
+    elif stop_hit:
+        if pos["be_moved"]:
+            exit_category = "吊灯移动止盈"
+            exit_reason = "吊灯移动止盈"
+        else:
+            exit_category = "初始硬止损"
+            exit_reason = "收窄硬止损(-0.5R)" if pos.get("stop_tightened_08r") else "初始硬止损"
+    elif time_stop_hit:
+        exit_category = "时间止损"
+        exit_reason = f"{time_label}(时间止损)"
+
+    # 4) 未触发全仓平仓时，依次处理 0.8R 平 25% 与 1.5R 再平 25%
+    if not exit_reason:
+        for leg_key, leg_r, leg_ratio, leg_suffix in (
+            ("partial_1_done", stage1_r, stage1_ratio, "p1_08r"),
+            ("partial_2_done", stage2_r, stage2_ratio, "p2_15r"),
+        ):
+            if (not intrabar_hit) and (not pos.get(leg_key, False)) and cur_r >= leg_r and pnl_ratio > 0.0:
+                cur_notional = float(pos["notional"])
+                cur_margin = float(pos["margin_used"])
+                close_notional = min(round(init_notional * leg_ratio, 2), cur_notional)
+                close_margin = min(round(init_margin * leg_ratio, 2), cur_margin)
+                rem_notional = round(cur_notional - close_notional, 2)
+                rem_margin = round(cur_margin - close_margin, 2)
+                min_rem_ok = (rem_notional >= 3000.0) if acc_key == "a_share" else (rem_margin >= 50.0)
+                if min_rem_ok and close_notional > 0 and close_margin > 0:
+                    p_gross, p_fee, p_net, p_rom, _ = monitor._calc_trade_pnl_and_fee(
+                        acc_key, symbol, pos, close_notional, close_margin, pnl_ratio, cfg
+                    )
+                    pct_int = int(round(leg_ratio * 100))
+                    p_reason = f"分批止盈({leg_r:.1f}R平{pct_int}%)"
+                    p_row = {
+                        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|{leg_suffix}",
+                        "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
+                        "symbol": symbol, "name": pos["name"], "side": side, "entry_tag": pos["entry_tag"],
+                        "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"), "entry_price": round(entry_price, 6),
+                        "exit_price": round(price, 6), "leverage": pos["leverage"], "notional": close_notional,
+                        "margin_used": close_margin, "hold_hours": round(hours_held, 1),
+                        "exit_category": "分批止盈", "exit_reason": p_reason,
+                        "gross_pnl": round(p_gross, 2), "fee": round(p_fee, 2), "net_pnl": p_net,
+                        "return_on_margin_pct": p_rom, "entry_rr": pos.get("entry_rr", ""),
+                    }
+                    acc["cash"] = round(float(acc["cash"]) + close_margin + p_net, 2)
+                    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + p_net, 2)
+                    pos["notional"] = rem_notional
+                    pos["margin_used"] = rem_margin
+                    pos["unrealized_pnl"] = round(max(rem_notional * pnl_ratio, -rem_margin), 2)
+                    pos[leg_key] = True
+                    if leg_key == "partial_2_done":
+                        pos["partial_tp_done"] = True
+                        pos["be_moved"] = True
+                    portfolio.setdefault("pending_trades", []).append(p_row)
+        return
+
+    # 5) 触发全仓平仓结算（剩余仓位）
+    notional = float(pos["notional"])
+    margin_used = float(pos["margin_used"])
+    exit_price = price
+    if intrabar_hit and exit_category in ("初始硬止损", "吊灯移动止盈"):
+        exit_price = min(price, old_trail_stop) if side == "long" else max(price, old_trail_stop)
+        pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
+
+    gross_pnl, fee, net_pnl, ret_margin_pct, _ = monitor._calc_trade_pnl_and_fee(
+        acc_key, symbol, pos, notional, margin_used, pnl_ratio, cfg
+    )
+    trade_row = {
+        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}",
+        "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
+        "symbol": symbol, "name": pos["name"], "side": side, "entry_tag": pos["entry_tag"],
+        "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"), "entry_price": round(entry_price, 6),
+        "exit_price": round(exit_price, 6), "leverage": pos["leverage"], "notional": notional,
+        "margin_used": margin_used, "hold_hours": round(hours_held, 1),
+        "exit_category": exit_category, "exit_reason": exit_reason,
+        "gross_pnl": round(gross_pnl, 2), "fee": round(fee, 2), "net_pnl": net_pnl,
+        "return_on_margin_pct": ret_margin_pct, "entry_rr": pos.get("entry_rr", ""),
+    }
+    acc["cash"] = round(float(acc["cash"]) + margin_used + net_pnl, 2)
+    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net_pnl, 2)
+    del acc["positions"][symbol]
+    closed_this_run.add(symbol)
+    portfolio.setdefault("pending_trades", []).append(trade_row)
+
+
 def run_market_backtest(
     market: str,
     symbol_data: Dict[str, Dict[str, Any]],
@@ -670,6 +912,7 @@ def run_market_backtest(
     slippage_bps: float = 5.0,
     ltf_window: int = 120,
     htf_window: int = 100,
+    tp_mode: str = "A",
 ) -> MarketBacktestResult:
     """
     多标的组合逐根 K 线回测引擎（严格按时间轴推进，共用该市场模拟盘资金、持仓上限与风控规则）。
@@ -828,7 +1071,10 @@ def run_market_backtest(
                 is_t0_etf = is_a_share and monitor.is_a_share_t0_etf(sym, str(pos.get("name", "")))
                 is_t1_blocked_today = is_a_share and (not is_t0_etf) and (entry_dt.date() == clock_box["bj"].date())
 
-                monitor.manage_open_position(portfolio, acc_key, sym, df_slice, cfg, closed_this_run)
+                if tp_mode == "B":
+                    manage_open_position_smooth_tp(portfolio, acc_key, sym, df_slice, cfg, closed_this_run)
+                else:
+                    monitor.manage_open_position(portfolio, acc_key, sym, df_slice, cfg, closed_this_run)
 
                 # 若今日受 A 股 T+1 限制不可卖出，推进 last_checked_ts 避免次日把买入当日盘中低点误判成次日止损
                 if is_t1_blocked_today and sym in portfolio[acc_key]["positions"]:
@@ -1022,6 +1268,11 @@ def run_market_backtest(
                     # 关键修复：将 last_checked_ts 设为模拟成交根开盘时刻（避免使用真实墙钟 time.time()）
                     pos["entry_time"] = exec_dt.isoformat()
                     pos["last_checked_ts"] = next_bar_open_ms
+                    pos["init_notional"] = float(pos["notional"])
+                    pos["init_margin"] = float(pos["margin_used"])
+                    pos["partial_1_done"] = False
+                    pos["partial_2_done"] = False
+                    pos["stop_tightened_08r"] = False
 
                     # 记录严格因果的信号 K 线诊断特征（EMA10 偏离 ATR 倍数）
                     sig_bar = pc["ltf_ind"].iloc[i]
@@ -1253,12 +1504,199 @@ def build_recommendations(
     return recs[:3]
 
 
+def _fmt_pf_delta(pf_a: float, pf_b: float) -> str:
+    if not (math.isfinite(pf_a) and math.isfinite(pf_b)):
+        return "—"
+    return f"{(pf_b - pf_a):+.2f}"
+
+
+def render_ab_comparison_lines(
+    results_a: Dict[str, MarketBacktestResult],
+    results_b: Dict[str, MarketBacktestResult],
+) -> List[str]:
+    """生成止盈策略 A/B 对比分析章节（组A 当前版 vs 组B 平滑分批版）。"""
+    lines: List[str] = [
+        "",
+        "## 五、止盈策略 A/B 对比测试（组A 当前版 vs 组B 平滑分批版）",
+        "",
+        "- **组A（当前实盘版）**：`1.2R` 平 50% 并推真保本，随后 `2R/3R` 阶梯锁盈、吊灯移动止盈与鱼尾止盈。",
+        "- **组B（平滑分批版）**：`0.8R` 平初始仓位 **25%** 且硬止损收窄至 **`-0.5R`**；`1.5R` 再平初始仓位 **25%**（剩 50%）并推真保本；其余 `2R/3R` 阶梯吊灯、鱼尾止盈、初始硬止损、时间止损、A 股 T+1、双边滑点与税费规则完全一致。",
+        "",
+        "### 5.1 全区间总览对比（总收益 / 真实盈利因子 PF / 最大回撤）",
+        "",
+        "| 市场 | 组别 | 独立单数(成交笔数) | 独立单胜率 | 真实盈利因子 PF | 总收益率 | 最大回撤 | 相对组A变化（收益 / PF / 回撤） |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+    ]
+
+    for mkt in ("okx_crypto", "okx_us_stock", "a_share"):
+        ra = results_a.get(mkt)
+        rb = results_b.get(mkt)
+        if not ra or not rb:
+            continue
+        dfa = pd.DataFrame(ra.trades)
+        dfb = pd.DataFrame(rb.trades)
+        pos_a = merge_positions_level(dfa)
+        pos_b = merge_positions_level(dfb)
+
+        sta = calc_trade_stats(dfa)
+        stb = calc_trade_stats(dfb)
+        psta = calc_trade_stats(pos_a)
+        pstb = calc_trade_stats(pos_b)
+
+        ret_a = (ra.final_equity - ra.initial_capital) / ra.initial_capital * 100.0 if ra.initial_capital > 0 else 0.0
+        ret_b = (rb.final_equity - rb.initial_capital) / rb.initial_capital * 100.0 if rb.initial_capital > 0 else 0.0
+        mdd_a = calc_max_drawdown_pct([x["equity"] for x in ra.equity_curve])
+        mdd_b = calc_max_drawdown_pct([x["equity"] for x in rb.equity_curve])
+
+        d_ret = ret_b - ret_a
+        d_mdd = mdd_b - mdd_a  # 负数表示回撤缩小（改善）
+        d_pf = _fmt_pf_delta(sta["pf_num"], stb["pf_num"])
+        mdd_tag = f"{d_mdd:+.2f}pp({'收窄' if d_mdd < 0 else '扩大'})"
+
+        lines.append(
+            f"| **{MARKET_LABELS[mkt]}** | 组A（当前版） | {psta['count']} ({sta['count']}) | {psta['win_rate_pct']:.1f}% "
+            f"| **{sta['pf_str']}** | **{ret_a:+.2f}%** | -{mdd_a:.2f}% | 基准 |"
+        )
+        lines.append(
+            f"| **{MARKET_LABELS[mkt]}** | 组B（平滑分批） | {pstb['count']} ({stb['count']}) | {pstb['win_rate_pct']:.1f}% "
+            f"| **{stb['pf_str']}** | **{ret_b:+.2f}%** | -{mdd_b:.2f}% | 收益 `{d_ret:+.2f}pp`｜PF `{d_pf}`｜回撤 `{mdd_tag}` |"
+        )
+
+    # 5.2 分大周期趋势阶段对比
+    lines.extend(
+        [
+            "",
+            "### 5.2 分市场 × 大周期趋势阶段 A/B 对比（单边上涨 / 高位宽幅震荡 / 下跌弱势）",
+            "",
+            "| 市场 | 大周期趋势阶段 | 组A 累计净盈亏(占本金%) | 组B 累计净盈亏(占本金%) | 净盈亏变化 (B-A) | PF 对比 (A → B) | 独立单胜率 (A → B) |",
+            "| :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
+        ]
+    )
+
+    for mkt in ("okx_crypto", "okx_us_stock", "a_share"):
+        ra = results_a.get(mkt)
+        rb = results_b.get(mkt)
+        if not ra or not rb:
+            continue
+        dfa = pd.DataFrame(ra.trades)
+        dfb = pd.DataFrame(rb.trades)
+        pos_a = merge_positions_level(dfa)
+        pos_b = merge_positions_level(dfb)
+        for reg in REGIME_ORDER:
+            sub_a = dfa[dfa["entry_regime"] == reg] if not dfa.empty else pd.DataFrame()
+            sub_b = dfb[dfb["entry_regime"] == reg] if not dfb.empty else pd.DataFrame()
+            pa = pos_a[pos_a["entry_regime"] == reg] if not pos_a.empty else pd.DataFrame()
+            pb = pos_b[pos_b["entry_regime"] == reg] if not pos_b.empty else pd.DataFrame()
+            sta = calc_trade_stats(sub_a)
+            stb = calc_trade_stats(sub_b)
+            psta = calc_trade_stats(pa)
+            pstb = calc_trade_stats(pb)
+            pct_a = sta["net_pnl"] / ra.initial_capital * 100.0 if ra.initial_capital > 0 else 0.0
+            pct_b = stb["net_pnl"] / rb.initial_capital * 100.0 if rb.initial_capital > 0 else 0.0
+            diff_pnl = stb["net_pnl"] - sta["net_pnl"]
+            wr_a = f"{psta['win_rate_pct']:.1f}%" if psta["count"] else "—"
+            wr_b = f"{pstb['win_rate_pct']:.1f}%" if pstb["count"] else "—"
+            lines.append(
+                f"| {MARKET_LABELS[mkt]} | {reg} | {sta['net_pnl']:+.2f} {ra.unit} ({pct_a:+.1f}%) "
+                f"| {stb['net_pnl']:+.2f} {rb.unit} ({pct_b:+.1f}%) "
+                f"| **{diff_pnl:+.2f} {ra.unit}** | `{sta['pf_str']}` → **`{stb['pf_str']}`** | {wr_a} → {wr_b} |"
+            )
+
+    # 5.3 分季度 A/B 对比（含季度收益率、PF 与季度最大回撤）
+    lines.extend(
+        [
+            "",
+            "### 5.3 分市场 × 分季度 A/B 对比（季度收益率 / 盈利因子 PF / 季度最大回撤）",
+            "",
+            "| 市场 | 季度 | 基准特征 | 季度收益率 (A → B) | 真实 PF (A → B) | 季度最大回撤 (A → B) | 胜出组 |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :---: |",
+        ]
+    )
+
+    for mkt in ("okx_crypto", "okx_us_stock", "a_share"):
+        ra = results_a.get(mkt)
+        rb = results_b.get(mkt)
+        if not ra or not rb or not ra.equity_curve or not rb.equity_curve:
+            continue
+        eq_a = pd.DataFrame(ra.equity_curve)
+        eq_b = pd.DataFrame(rb.equity_curve)
+        tr_a = pd.DataFrame(ra.trades)
+        tr_b = pd.DataFrame(rb.trades)
+        quarters = list(dict.fromkeys(eq_a["quarter"].tolist()))
+        prev_a = ra.initial_capital
+        prev_b = rb.initial_capital
+        for q in quarters:
+            qa = eq_a[eq_a["quarter"] == q]
+            qb = eq_b[eq_b["quarter"] == q]
+            if qa.empty or qb.empty:
+                continue
+            q_start_d = str(qa["dt"].iloc[0])[:10]
+            q_end_d = str(qa["dt"].iloc[-1])[:10]
+            b_ret, b_phase = _quarter_benchmark_info(ra.benchmark_daily, q_start_d, q_end_d)
+
+            end_a = float(qa["equity"].iloc[-1])
+            end_b = float(qb["equity"].iloc[-1])
+            q_ret_a = (end_a - prev_a) / prev_a * 100.0 if prev_a > 0 else 0.0
+            q_ret_b = (end_b - prev_b) / prev_b * 100.0 if prev_b > 0 else 0.0
+            q_mdd_a = calc_max_drawdown_pct([prev_a] + qa["equity"].tolist())
+            q_mdd_b = calc_max_drawdown_pct([prev_b] + qb["equity"].tolist())
+            prev_a, prev_b = end_a, end_b
+
+            sta = calc_trade_stats(tr_a[tr_a["entry_quarter"] == q] if not tr_a.empty else pd.DataFrame())
+            stb = calc_trade_stats(tr_b[tr_b["entry_quarter"] == q] if not tr_b.empty else pd.DataFrame())
+            winner = "组B" if q_ret_b > q_ret_a + 0.05 else ("组A" if q_ret_a > q_ret_b + 0.05 else "持平")
+            lines.append(
+                f"| {MARKET_LABELS[mkt]} | `{q}` | {b_ret}（{b_phase}） "
+                f"| {q_ret_a:+.2f}% → **{q_ret_b:+.2f}%** "
+                f"| `{sta['pf_str']}` → `{stb['pf_str']}` "
+                f"| -{q_mdd_a:.2f}% → **-{q_mdd_b:.2f}%** | {winner} |"
+            )
+
+    # 5.4 组 B 机制触发拆解
+    lines.extend(
+        [
+            "",
+            "### 5.4 组 B 平滑分批触发明细与机制对比",
+            "",
+            "| 市场 | 0.8R平25% 触发 | 1.5R平25% 触发 | 组B收窄止损(-0.5R)笔数 | 组A硬止损均亏% → 组B硬止损均亏% | 组A吊灯+鱼尾净利 → 组B吊灯+鱼尾净利 |",
+            "| :--- | ---: | ---: | ---: | :--- | :--- |",
+        ]
+    )
+
+    for mkt in ("okx_crypto", "okx_us_stock", "a_share"):
+        ra = results_a.get(mkt)
+        rb = results_b.get(mkt)
+        if not ra or not rb:
+            continue
+        dfa = pd.DataFrame(ra.trades)
+        dfb = pd.DataFrame(rb.trades)
+        c_08 = int((dfb["exit_reason"] == "分批止盈(0.8R平25%)").sum()) if not dfb.empty else 0
+        c_15 = int((dfb["exit_reason"] == "分批止盈(1.5R平25%)").sum()) if not dfb.empty else 0
+        c_tight = int((dfb["exit_reason"] == "收窄硬止损(-0.5R)").sum()) if not dfb.empty else 0
+
+        hs_a = dfa[dfa["exit_category"] == "初始硬止损"] if not dfa.empty else pd.DataFrame()
+        hs_b = dfb[dfb["exit_category"] == "初始硬止损"] if not dfb.empty else pd.DataFrame()
+        hs_rom_a = float(hs_a["return_on_margin_pct"].mean()) if not hs_a.empty else 0.0
+        hs_rom_b = float(hs_b["return_on_margin_pct"].mean()) if not hs_b.empty else 0.0
+
+        tail_a = float(dfa.loc[dfa["exit_category"].isin(["吊灯移动止盈", "鱼尾止盈"]), "net_pnl"].sum()) if not dfa.empty else 0.0
+        tail_b = float(dfb.loc[dfb["exit_category"].isin(["吊灯移动止盈", "鱼尾止盈"]), "net_pnl"].sum()) if not dfb.empty else 0.0
+        lines.append(
+            f"| {MARKET_LABELS[mkt]} | {c_08} 笔 | {c_15} 笔 | {c_tight} 笔 "
+            f"| `{hs_rom_a:+.2f}%` → `{hs_rom_b:+.2f}%` "
+            f"| `{tail_a:+.2f}` → `{tail_b:+.2f} {ra.unit}` |"
+        )
+
+    return lines
+
+
 def generate_markdown_report(
     results: Dict[str, MarketBacktestResult],
     a_share_metas: List[Dict[str, Any]],
     slippage_bps: float,
     cfg: Dict[str, Any],
     report_path: Path,
+    results_b: Optional[Dict[str, MarketBacktestResult]] = None,
 ) -> None:
     now_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
     s_cfg = cfg["strategy"]
@@ -1585,14 +2023,13 @@ def generate_markdown_report(
 
     chase_summary = pd.DataFrame(chase_rows)
 
-    # ==================== 五、优先优化方向建议 ====================
-    lines.extend(
-        [
-            "",
-            "## 五、基于回测数据的优先优化方向（结论与依据，暂未改策略代码）",
-            "",
-        ]
-    )
+    # ==================== 五、止盈策略 A/B 对比测试 ====================
+    if results_b:
+        lines.extend(render_ab_comparison_lines(results, results_b))
+
+    # ==================== 六、优先优化方向建议 ====================
+    sec_title = "## 六、基于回测数据的优先优化方向（结论与依据，暂未改策略代码）" if results_b else "## 五、基于回测数据的优先优化方向（结论与依据，暂未改策略代码）"
+    lines.extend(["", sec_title, ""])
     recs = build_recommendations(results, all_trades, pos_df, shakeout_summary, chase_summary, slippage_bps=slippage_bps)
     for block in recs:
         lines.append(block)
@@ -1601,7 +2038,7 @@ def generate_markdown_report(
     # 附录：单标的明细
     lines.extend(
         [
-            "## 附录：单标的回测明细",
+            "## 附录：单标的回测明细（组A 当前实盘版）",
             "",
             "| 市场 | 标的 | 成交笔数 | 胜率 | 真实盈利因子 PF | 累计净盈亏 | 均保证金收益 |",
             "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
@@ -1633,12 +2070,12 @@ def run_full_backtest(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     report_path: Path = DEFAULT_REPORT_PATH,
     use_cache: bool = True,
-) -> Dict[str, MarketBacktestResult]:
+) -> Tuple[Dict[str, MarketBacktestResult], Dict[str, MarketBacktestResult]]:
     cfg = monitor.load_config()
     now_ms = int(time.time() * 1000)
     crypto_start_ms = now_ms - int(months * 30.5 * 86400 * 1000)
 
-    print(f"[1/4] 拉取 OKX 币圈 {months} 个月 1H + 4H 历史数据...")
+    print(f"[1/5] 拉取 OKX 币圈 {months} 个月 1H + 4H 历史数据...")
     crypto_data: Dict[str, Dict[str, Any]] = {}
     for inst_id, base in OKX_CRYPTO_UNIVERSE:
         df_1h = fetch_okx_history_candles(inst_id, "1H", months=months, cache_dir=cache_dir, use_cache=use_cache)
@@ -1647,7 +2084,7 @@ def run_full_backtest(
         if len(df_1h) >= 60 and len(df_4h) >= 30:
             crypto_data[inst_id] = {"name": base, "asset_type": "perp", "role": "币圈主流", "df_ltf": df_1h, "df_htf": df_4h}
 
-    print("[2/4] 拉取 OKX 美股全量历史 1H + 4H 数据...")
+    print("[2/5] 拉取 OKX 美股全量历史 1H + 4H 数据...")
     us_data: Dict[str, Dict[str, Any]] = {}
     for inst_id, base in OKX_US_STOCK_UNIVERSE:
         df_1h = fetch_okx_history_candles(inst_id, "1H", months=months, cache_dir=cache_dir, use_cache=use_cache)
@@ -1656,7 +2093,7 @@ def run_full_backtest(
         if len(df_1h) >= 60 and len(df_4h) >= 30:
             us_data[inst_id] = {"name": base, "asset_type": "perp", "role": "OKX美股", "df_ltf": df_1h, "df_htf": df_4h}
 
-    print("[3/4] 拉取 A 股最长 60m（前复权校准）+ 500 日线历史数据...")
+    print("[3/5] 拉取 A 股最长 60m（前复权校准）+ 500 日线历史数据...")
     a_data: Dict[str, Dict[str, Any]] = {}
     a_metas: List[Dict[str, Any]] = []
     for item in A_SHARE_UNIVERSE:
@@ -1676,65 +2113,56 @@ def run_full_backtest(
                 "df_htf": df_d,
             }
 
-    print("[4/4] 执行三大市场逐根 K 线无未来函数回测...")
     btc_4h = crypto_data["BTC-USDT-SWAP"]["df_htf"] if "BTC-USDT-SWAP" in crypto_data else pd.DataFrame()
     spy_4h = us_data["SPY-USDT-SWAP"]["df_htf"] if "SPY-USDT-SWAP" in us_data else pd.DataFrame()
     hs300_daily = a_data["510300"]["df_htf"] if "510300" in a_data else pd.DataFrame()
+    btc_daily = okx_4h_to_daily(btc_4h)
+    spy_daily = okx_4h_to_daily(spy_4h)
+    us_start_ms = int(spy_4h["ts"].iloc[25]) if (not spy_4h.empty and len(spy_4h) > 30) else None
 
-    results: Dict[str, MarketBacktestResult] = {}
+    def _run_suite(tp_mode: str, label: str) -> Dict[str, MarketBacktestResult]:
+        suite: Dict[str, MarketBacktestResult] = {}
+        t0 = time.time()
+        suite["okx_crypto"] = run_market_backtest(
+            market="okx_crypto", symbol_data=crypto_data, cfg=cfg,
+            benchmark_daily=btc_daily, macro_4h_map={"BTC": btc_4h},
+            start_ts_ms=crypto_start_ms, slippage_bps=slippage_bps, tp_mode=tp_mode,
+        )
+        print(
+            f"  -> [{label}] OKX币圈完成 ({time.time()-t0:.1f}s): {len(suite['okx_crypto'].trades)} 笔成交, "
+            f"净值 {suite['okx_crypto'].initial_capital:.0f} -> {suite['okx_crypto'].final_equity:.2f} USDT"
+        )
+        t1 = time.time()
+        suite["okx_us_stock"] = run_market_backtest(
+            market="okx_us_stock", symbol_data=us_data, cfg=cfg,
+            benchmark_daily=spy_daily, macro_4h_map={"SPY": spy_4h, "BTC": btc_4h},
+            start_ts_ms=us_start_ms, slippage_bps=slippage_bps, tp_mode=tp_mode,
+        )
+        print(
+            f"  -> [{label}] OKX美股完成 ({time.time()-t1:.1f}s): {len(suite['okx_us_stock'].trades)} 笔成交, "
+            f"净值 {suite['okx_us_stock'].initial_capital:.0f} -> {suite['okx_us_stock'].final_equity:.2f} USDT"
+        )
+        t2 = time.time()
+        suite["a_share"] = run_market_backtest(
+            market="a_share", symbol_data=a_data, cfg=cfg,
+            benchmark_daily=hs300_daily, macro_4h_map=None,
+            start_ts_ms=None, slippage_bps=slippage_bps, tp_mode=tp_mode,
+        )
+        print(
+            f"  -> [{label}] A股完成 ({time.time()-t2:.1f}s): {len(suite['a_share'].trades)} 笔成交, "
+            f"净值 {suite['a_share'].initial_capital:.0f} -> {suite['a_share'].final_equity:.2f} 元"
+        )
+        return suite
 
-    t0 = time.time()
-    results["okx_crypto"] = run_market_backtest(
-        market="okx_crypto",
-        symbol_data=crypto_data,
-        cfg=cfg,
-        benchmark_daily=okx_4h_to_daily(btc_4h),
-        macro_4h_map={"BTC": btc_4h},
-        start_ts_ms=crypto_start_ms,
-        slippage_bps=slippage_bps,
-    )
-    print(
-        f"  -> OKX币圈完成 ({time.time()-t0:.1f}s): {len(results['okx_crypto'].trades)} 笔成交, "
-        f"净值 {results['okx_crypto'].initial_capital:.0f} -> {results['okx_crypto'].final_equity:.2f} USDT"
-    )
+    print("[4/5] 执行组A（当前版：1.2R平50%+真保本）三大市场回测...")
+    results_a = _run_suite("A", "组A-当前版")
 
-    t1 = time.time()
-    # OKX 美股留出前 25 根 4H（约 4 天）热身
-    us_start_ms = None
-    if not spy_4h.empty and len(spy_4h) > 30:
-        us_start_ms = int(spy_4h["ts"].iloc[25])
-    results["okx_us_stock"] = run_market_backtest(
-        market="okx_us_stock",
-        symbol_data=us_data,
-        cfg=cfg,
-        benchmark_daily=okx_4h_to_daily(spy_4h),
-        macro_4h_map={"SPY": spy_4h, "BTC": btc_4h},
-        start_ts_ms=us_start_ms,
-        slippage_bps=slippage_bps,
-    )
-    print(
-        f"  -> OKX美股完成 ({time.time()-t1:.1f}s): {len(results['okx_us_stock'].trades)} 笔成交, "
-        f"净值 {results['okx_us_stock'].initial_capital:.0f} -> {results['okx_us_stock'].final_equity:.2f} USDT"
-    )
+    print("[5/5] 执行组B（平滑分批版：0.8R平25%收窄-0.5R + 1.5R平25%真保本）三大市场回测...")
+    results_b = _run_suite("B", "组B-平滑分批")
 
-    t2 = time.time()
-    results["a_share"] = run_market_backtest(
-        market="a_share",
-        symbol_data=a_data,
-        cfg=cfg,
-        benchmark_daily=hs300_daily,
-        macro_4h_map=None,
-        start_ts_ms=None,
-        slippage_bps=slippage_bps,
-    )
-    print(
-        f"  -> A股完成 ({time.time()-t2:.1f}s): {len(results['a_share'].trades)} 笔成交, "
-        f"净值 {results['a_share'].initial_capital:.0f} -> {results['a_share'].final_equity:.2f} 元"
-    )
-
-    generate_markdown_report(results, a_metas, slippage_bps, cfg, report_path)
-    print(f"回测分析报告已生成：{report_path}")
-    return results
+    generate_markdown_report(results_a, a_metas, slippage_bps, cfg, report_path, results_b=results_b)
+    print(f"回测分析报告（含 A/B 对比）已生成：{report_path}")
+    return results_a, results_b
 
 
 def parse_args() -> argparse.Namespace:
