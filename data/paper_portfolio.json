@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T09:30:59.589239+08:00",
+  "updated_at": "2026-12-24T09:36:10.562495+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 88763.22,
@@ -15,7 +15,7 @@
         "entry_time": "2026-12-23T09:36:01.015712+08:00",
         "last_checked_ts": 1798005600000,
         "entry_price": 94.57,
-        "last_price": 94.8,
+        "last_price": 94.33,
         "extreme_price": 94.8,
         "init_stop": 93.39183123585654,
         "trail_stop": 93.39183123585654,
@@ -26,9 +26,9 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 255.37,
+        "unrealized_pnl": -266.47,
         "entry_rr": 1.72,
-        "adverse_price": 94.57
+        "adverse_price": 94.33
       },
       "601088": {
         "market": "a_share",
@@ -39,8 +39,8 @@
         "entry_time": "2026-12-23T09:36:03.956939+08:00",
         "last_checked_ts": 1798005600000,
         "entry_price": 51.62,
-        "last_price": 51.88,
-        "extreme_price": 51.97,
+        "last_price": 52.09,
+        "extreme_price": 52.09,
         "init_stop": 50.90691045742488,
         "trail_stop": 50.90691045742488,
         "init_risk": 0.7130895425751191,
@@ -50,7 +50,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 528.86,
+        "unrealized_pnl": 956.02,
         "entry_rr": 2.0,
         "adverse_price": 51.62
       }
@@ -70,7 +70,7 @@
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
         "last_checked_ts": 1798070400000,
         "entry_price": 150.28,
-        "last_price": 153.69,
+        "last_price": 153.98,
         "extreme_price": 156.2,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
@@ -82,7 +82,7 @@
         "notional": 1319.23,
         "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 29.93,
+        "unrealized_pnl": 32.48,
         "entry_rr": 2.0
       }
     }
