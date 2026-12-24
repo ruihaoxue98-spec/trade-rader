@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-24T12:55:36.025659+08:00",
+  "updated_at": "2026-12-24T13:01:13.216315+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1775.26,
@@ -15,7 +15,7 @@
         "entry_time": "2026-12-23T09:36:01.015712+08:00",
         "last_checked_ts": 1798079400000,
         "entry_price": 94.57,
-        "last_price": 94.66,
+        "last_price": 94.35,
         "extreme_price": 94.85,
         "init_stop": 93.39183123585654,
         "trail_stop": 93.39183123585654,
@@ -26,7 +26,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 99.93,
+        "unrealized_pnl": -244.26,
         "entry_rr": 1.72,
         "adverse_price": 94.16
       },
@@ -39,7 +39,7 @@
         "entry_time": "2026-12-23T09:36:03.956939+08:00",
         "last_checked_ts": 1798079400000,
         "entry_price": 51.62,
-        "last_price": 51.49,
+        "last_price": 51.39,
         "extreme_price": 52.09,
         "init_stop": 50.90691045742488,
         "trail_stop": 50.90691045742488,
@@ -50,7 +50,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": -264.43,
+        "unrealized_pnl": -467.84,
         "entry_rr": 2.0,
         "adverse_price": 51.12
       },
@@ -63,7 +63,7 @@
         "entry_time": "2026-12-24T10:31:12.986555+08:00",
         "last_checked_ts": 1798079472986,
         "entry_price": 8.87,
-        "last_price": 9.16,
+        "last_price": 9.15,
         "extreme_price": 9.29,
         "adverse_price": 8.83,
         "init_stop": 8.539638849699896,
@@ -75,7 +75,7 @@
         "notional": 86987.96,
         "margin_used": 86987.96,
         "leverage": 1.0,
-        "unrealized_pnl": 2844.03,
+        "unrealized_pnl": 2745.96,
         "entry_rr": 1.85
       }
     }
@@ -92,13 +92,13 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-24T00:21:13.071457+08:00",
-        "last_checked_ts": 1798081200000,
+        "last_checked_ts": 1798084800000,
         "entry_price": 150.28,
-        "last_price": 153.76,
+        "last_price": 153.77,
         "extreme_price": 156.2,
         "adverse_price": 150.26,
         "init_stop": 146.3425000279515,
-        "trail_stop": 152.15094692631712,
+        "trail_stop": 152.27938355949223,
         "init_risk": 3.9374999720484993,
         "be_moved": true,
         "partial_tp_done": true,
@@ -106,7 +106,7 @@
         "notional": 1319.23,
         "margin_used": 439.74,
         "leverage": 3.0,
-        "unrealized_pnl": 30.55,
+        "unrealized_pnl": 30.64,
         "entry_rr": 2.0
       }
     }
