@@ -116,13 +116,16 @@ class TestRiskAndPartialTP(unittest.TestCase):
     def test_plan_a_partial_tp_and_positive_breakeven_short(self) -> None:
         # 复现类似 12/22 BTC 空单场景：入场 100，止损 102（init_risk = 2.0）
         # 到达 97.5（+1.25R）触发分批止盈 50% 并把剩余半仓止损锁到 <= 99.50（+0.25R，高于 0.35% 且远覆 0.10% 手续费）
+        import copy
+        plan_a_cfg = copy.deepcopy(self.cfg)
+        plan_a_cfg["strategy"]["partial_tp_ratio"] = 0.5
         pf = self._new_portfolio("BTC-USDT-SWAP", "short", entry_price=100.0, init_stop=102.0, notional=3000.0, margin=1000.0)
         closed = set()
 
         # 1) 到达 +1.25R (97.5)
         prices = [100.0] * 35 + [97.5]
         df = _make_okx_ltf(prices, atr_spread=0.8)
-        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", df, self.cfg, closed)
+        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", df, plan_a_cfg, closed)
 
         pos = pf["okx"]["positions"]["BTC-USDT-SWAP"]
         self.assertTrue(pos["partial_tp_done"])
@@ -140,30 +143,34 @@ class TestRiskAndPartialTP(unittest.TestCase):
 
         # 2) 再次扫描 +1.3R 不应重复分批
         prices2 = [100.0] * 35 + [97.4]
-        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", _make_okx_ltf(prices2, atr_spread=0.8), self.cfg, closed)
+        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", _make_okx_ltf(prices2, atr_spread=0.8), plan_a_cfg, closed)
         self.assertAlmostEqual(pf["okx"]["positions"]["BTC-USDT-SWAP"]["notional"], 1500.0, places=2)
 
         # 3) 价格反弹打到锁盈止损（如 99.55 >= 99.50），剩余半仓平仓后仍为正收益（绝不倒贴手续费）
         prices3 = [100.0] * 35 + [99.55]
-        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", _make_okx_ltf(prices3, atr_spread=0.8), self.cfg, closed)
+        monitor.manage_open_position(pf, "okx", "BTC-USDT-SWAP", _make_okx_ltf(prices3, atr_spread=0.8), plan_a_cfg, closed)
         self.assertNotIn("BTC-USDT-SWAP", pf["okx"]["positions"])
         # 后半仓毛利 1500 * 0.45% = 6.75，手续费 1.50 -> 净赚 +5.25；总实现 +41.25 > 0
         self.assertGreater(pf["okx"]["realized_pnl"], 40.0)
 
     def test_plan_a_step_lock_2r_3r_and_tight_trail_long(self) -> None:
         # 入场 100，止损 98（init_risk = 2.0）
+        import copy
+        plan_a_cfg = copy.deepcopy(self.cfg)
+        plan_a_cfg["strategy"]["partial_tp_ratio"] = 0.5
+        plan_a_cfg["strategy"]["trail_atr_mult_tight"] = 1.5
         pf = self._new_portfolio("ETH-USDT-SWAP", "long", entry_price=100.0, init_stop=98.0, notional=3000.0, margin=1000.0)
         closed = set()
 
         # 1) 达 +2.1R (104.2)：触发分批止盈 + 阶梯锁盈 2R（止损硬抬至 >= 102.0）
-        monitor.manage_open_position(pf, "okx", "ETH-USDT-SWAP", _make_okx_ltf([100.0] * 35 + [104.2], atr_spread=1.0), self.cfg, closed)
+        monitor.manage_open_position(pf, "okx", "ETH-USDT-SWAP", _make_okx_ltf([100.0] * 35 + [104.2], atr_spread=1.0), plan_a_cfg, closed)
         pos = pf["okx"]["positions"]["ETH-USDT-SWAP"]
         self.assertEqual(pos["step_lock_level"], 2)
         self.assertGreaterEqual(pos["trail_stop"], 102.0)
 
         # 2) 达 +3.2R (106.4)：阶梯锁盈 3R（止损硬抬至 >= 104.0），且吊灯收紧至 1.5*ATR
         # 设 atr_spread=1.0 -> ATR ≈ 1.0，106.4 - 1.5*1.0 = 104.9 > 104.0
-        monitor.manage_open_position(pf, "okx", "ETH-USDT-SWAP", _make_okx_ltf([100.0] * 35 + [106.4], atr_spread=1.0), self.cfg, closed)
+        monitor.manage_open_position(pf, "okx", "ETH-USDT-SWAP", _make_okx_ltf([100.0] * 35 + [106.4], atr_spread=1.0), plan_a_cfg, closed)
         pos = pf["okx"]["positions"]["ETH-USDT-SWAP"]
         self.assertEqual(pos["step_lock_level"], 3)
         self.assertGreaterEqual(pos["trail_stop"], 104.8)

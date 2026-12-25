@@ -135,7 +135,13 @@ def load_trades(trades_csv_path: Path) -> List[Dict[str, Any]]:
             if not raw.get("symbol"):
                 continue
             exit_reason = str(raw.get("exit_reason") or "").strip()
-            exit_cat = str(raw.get("exit_category") or "").strip() or exit_reason.split("(")[0].strip()
+            entry_tag_raw = str(raw.get("entry_tag") or "").strip()
+            exit_cat = str(raw.get("exit_category") or "").strip()
+            if not exit_cat:
+                if "动量轮动" in entry_tag_raw or "SPY跌破EMA60" in exit_reason or "双周动量排名" in exit_reason:
+                    exit_cat = "动量轮动换仓"
+                else:
+                    exit_cat = exit_reason.split("(")[0].strip()
             close_time = str(raw.get("close_time") or "").strip()
             entry_time = str(raw.get("entry_time") or "").strip()
             symbol = str(raw.get("symbol") or "").strip()
@@ -515,6 +521,9 @@ def _collect_open_positions(portfolio: Dict[str, Any]) -> List[Dict[str, Any]]:
             unrl = _safe_float(pos.get("unrealized_pnl"))
             ret_pct = (unrl / margin * 100.0) if margin > 0 else 0.0
             weight_pct = (margin / equity * 100.0) if equity > 0 else 0.0
+            source_tag = str(pos.get("source_tag") or "")
+            entry_tag = str(pos.get("entry_tag") or "")
+            is_rotation = (source_tag == "US-D4-MomRot") or ("动量轮动" in entry_tag)
             items.append(
                 {
                     "account": acc_key,
@@ -523,7 +532,9 @@ def _collect_open_positions(portfolio: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "symbol": sym,
                     "name": name,
                     "side": str(pos.get("side") or "long"),
-                    "entry_tag": str(pos.get("entry_tag") or ""),
+                    "entry_tag": entry_tag,
+                    "source_tag": source_tag,
+                    "is_rotation": is_rotation,
                     "entry_time": str(pos.get("entry_time") or "")[:16].replace("T", " "),
                     "entry_price": entry_p,
                     "last_price": last_p,
@@ -569,6 +580,7 @@ def _bar_duration_ms(bar: str) -> int:
         "1H": 60 * 60 * 1000,
         "m60": 60 * 60 * 1000,
         "4H": 4 * 60 * 60 * 1000,
+        "1Dutc": 24 * 60 * 60 * 1000,
     }
     return mapping.get(bar, 15 * 60 * 1000)
 
@@ -580,7 +592,9 @@ def _choose_okx_bar(hold_hours: float) -> str:
         return "15m"
     if hold_hours <= 85.0:
         return "1H"
-    return "4H"
+    if hold_hours <= 360.0:
+        return "4H"
+    return "1Dutc"
 
 
 def _fetch_okx_trade_candles(
@@ -891,9 +905,11 @@ def build_dashboard_payload(
         clean_trades.append({k: v for k, v in t.items() if k != "close_dt"})
 
     updated_dt = _parse_dt(portfolio.get("updated_at")) or _now_bj()
+    us_rot_last_rebal = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
     return {
         "updated_at": updated_dt.strftime("%Y-%m-%d %H:%M:%S CST"),
         "created_at": str(portfolio.get("created_at") or ""),
+        "us_rot_last_rebalance_date": us_rot_last_rebal,
         "overall": all_stats,
         "accounts": {"a_share": a_snap, "okx": o_snap},
         "positions": _collect_open_positions(portfolio),
@@ -912,9 +928,10 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     o = payload["accounts"]["okx"]
     positions = payload["positions"]
     trades = payload["trades"]
+    us_rot_date = payload.get("us_rot_last_rebalance_date") or "尚未调仓"
 
     lines: List[str] = [
-        f"> 最后同步：**{payload['updated_at']}** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)",
+        f"> 最后同步：**{payload['updated_at']}** ｜ 美股双周动量轮动最近调仓：**`{us_rot_date}`** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)",
         "",
         "## 账户总览",
         "",
@@ -946,19 +963,26 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     if positions:
         lines.extend(
             [
-                "| 市场 | 标的(方向) | 买点类型 | 成本 → 现价 | 止损位 | 占用资金(占比) | 浮盈亏(收益%) |",
+                "| 市场 | 标的(方向) | 买点类型 | 成本 → 现价 | 止损 / 退出机制 | 占用资金(占比) | 浮盈亏(收益%) |",
                 "| :--- | :--- | :--- | :--- | :--- | ---: | ---: |",
             ]
         )
         for p in positions:
             side_cn = "多" if p["side"] == "long" else "空"
-            lev_txt = f"{int(round(p['leverage']))}x" if p["account"] == "okx" and p["leverage"] > 1.0 else ""
-            half_txt = "·余半" if p["partial_tp_done"] else ""
-            lock_icon = "🔒" if p["be_moved"] else ""
+            is_rot = bool(p.get("is_rotation"))
+            if is_rot:
+                lev_txt = f"{int(round(p['leverage']))}x"
+                half_txt = "·轮动"
+                stop_cell = "双周轮动(SPY>EMA60)"
+            else:
+                lev_txt = f"{int(round(p['leverage']))}x" if p["account"] == "okx" and p["leverage"] > 1.0 else ""
+                half_txt = "·余半" if p["partial_tp_done"] else ""
+                lock_icon = "🔒" if p["be_moved"] else ""
+                stop_cell = f"`{_fmt_price(p['trail_stop'])}`{lock_icon}"
             lines.append(
                 f"| {p['market_label']} | **{p['name']}** ({side_cn}{lev_txt}{half_txt}) | {p['entry_tag']} "
                 f"| `{_fmt_price(p['entry_price'])}` → `{_fmt_price(p['last_price'])}` "
-                f"| `{_fmt_price(p['trail_stop'])}`{lock_icon} "
+                f"| {stop_cell} "
                 f"| `{p['margin_used']:,.0f} {p['short_unit']}` ({p['weight_pct']:.1f}%) "
                 f"| **`{p['unrealized_pnl']:+.2f} {p['short_unit']}`** ({p['return_on_margin_pct']:+.2f}%) |"
             )

@@ -140,6 +140,73 @@ class TestDashboard(unittest.TestCase):
         self.assertAlmostEqual(exc["max_dd_pnl"], 250.0, places=2)
         self.assertAlmostEqual(exc["max_dd_pct"], 25.0, places=2)
 
+    def test_v5_us_rotation_rendering_and_rebalance_date(self) -> None:
+        trades_csv = self.tmp / "data" / "trades_history.csv"
+        trades_csv.write_text(
+            "trade_id,close_time,market,symbol,name,side,entry_tag,entry_time,entry_price,exit_price,leverage,notional,margin_used,hold_hours,exit_category,exit_reason,gross_pnl,fee,net_pnl,return_on_margin_pct,entry_rr\n"
+            "NVDA-USDT-SWAP|2026-12-08 23:30|2026-12-22 23:30|rot,2026-12-22 23:30,okx_us_stock,NVDA-USDT-SWAP,NVDA,long,US-D4双周动量轮动,2026-12-08 23:30,130.0,143.0,1.0,1500.0,1500.0,336.0,动量轮动换仓,双周动量排名跌出Top3,150.0,1.5,148.5,9.9,\n",
+            encoding="utf-8-sig",
+        )
+        pf = {
+            "created_at": "2026-12-08T14:00:00+08:00",
+            "updated_at": "2026-12-23T08:00:00+08:00",
+            "us_rot_last_rebalance_date": "2026-12-22",
+            "a_share": {"initial_capital": 300000.0, "cash": 300000.0, "realized_pnl": 0.0, "positions": {}},
+            "okx": {
+                "initial_capital": 7500.0,
+                "cash": 6148.5,
+                "realized_pnl": 148.5,
+                "positions": {
+                    "AVGO-USDT-SWAP": {
+                        "market": "okx_us_stock",
+                        "symbol": "AVGO-USDT-SWAP",
+                        "name": "AVGO",
+                        "side": "long",
+                        "entry_tag": "US-D4双周动量轮动",
+                        "source_tag": "US-D4-MomRot",
+                        "entry_time": "2026-12-22T23:30:00+08:00",
+                        "entry_price": 220.0,
+                        "last_price": 226.0,
+                        "stop_price": 187.0,
+                        "trail_stop": 187.0,
+                        "margin_used": 1500.0,
+                        "notional": 1500.0,
+                        "leverage": 1.0,
+                        "unrealized_pnl": 40.91,
+                        "be_moved": False,
+                        "partial_tp_done": True,
+                    }
+                },
+            },
+        }
+        payload = dashboard.refresh_dashboard(pf, base_dir=self.tmp, fetch_tracks=False)
+        self.assertEqual(payload["us_rot_last_rebalance_date"], "2026-12-22")
+        self.assertEqual(len(payload["positions"]), 1)
+        pos = payload["positions"][0]
+        self.assertEqual(pos["source_tag"], "US-D4-MomRot")
+        self.assertTrue(pos["is_rotation"])
+        self.assertEqual(pos["entry_tag"], "US-D4双周动量轮动")
+        exit_cats = {x["category"] for x in payload["stats"]["by_exit_category"]}
+        self.assertIn("动量轮动换仓", exit_cats)
+
+        readme_txt = (self.tmp / "README.md").read_text(encoding="utf-8")
+        self.assertIn("2026-12-22", readme_txt)
+        self.assertIn("双周轮动(SPY>EMA60)", readme_txt)
+        self.assertNotIn("·余半", readme_txt)
+        self.assertNotIn("`187.000`", readme_txt)
+        self.assertIn("动量轮动换仓", readme_txt)
+        self.assertEqual(dashboard._choose_okx_bar(480.0), "1Dutc")
+
+        # 兼容线上 19 列旧版表头（无 exit_category 列）也能正确归类为 动量轮动换仓
+        legacy_csv = self.tmp / "data" / "legacy_trades.csv"
+        legacy_csv.write_text(
+            "close_time,market,symbol,name,side,entry_tag,entry_time,entry_price,exit_price,leverage,notional,margin_used,hold_hours,exit_reason,gross_pnl,fee,net_pnl,return_on_margin_pct,entry_rr\n"
+            "2026-12-22 23:30,okx_us_stock,NVDA-USDT-SWAP,NVDA,long,US-D4双周动量轮动,2026-12-08 23:30,130.0,143.0,1.0,1500.0,1500.0,336.0,SPY跌破EMA60触发空仓防守,150.0,1.5,148.5,9.9,\n",
+            encoding="utf-8-sig",
+        )
+        legacy_rows = dashboard.load_trades(legacy_csv)
+        self.assertEqual(legacy_rows[0]["exit_category"], "动量轮动换仓")
+
 
 if __name__ == "__main__":
     unittest.main()

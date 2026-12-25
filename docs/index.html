@@ -180,6 +180,22 @@
     .pill.neutral { background: var(--surface-alt); color: var(--muted); border: 1px solid var(--border); }
     .pill.lock { background: var(--accent-bg); color: var(--accent); font-size: 11px; padding: 2px 6px; }
     .pill.half { background: var(--warn-bg); color: var(--warn); font-size: 11px; padding: 2px 6px; }
+    .pill.rot { background: rgba(37, 99, 235, 0.12); color: #2563eb; font-size: 11px; padding: 2px 7px; }
+    [data-theme="dark"] .pill.rot { background: rgba(96, 165, 250, 0.16); color: #60a5fa; }
+    .rot-meta-banner {
+      margin-top: 10px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--ink-soft);
+      font-family: var(--font-mono);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
 
     .metrics-row {
       display: grid;
@@ -815,6 +831,12 @@
                 <span><i class="dot" style="background:var(--border-strong)"></i>现金 ${cashPct.toFixed(1)}%</span>
               </div>
             </div>
+            ${cfg.key === 'okx' ? `
+              <div class="rot-meta-banner">
+                <span>美股双周动量轮动最近调仓</span>
+                <strong>${esc(d.us_rot_last_rebalance_date || '待首次调仓')}</strong>
+              </div>
+            ` : ''}
           </article>
         `;
       }).join('');
@@ -1021,7 +1043,10 @@
     function renderPositions() {
       const all = STATE.data.positions || [];
       const list = STATE.posMarket === 'all' ? all : all.filter(p => p.market === STATE.posMarket);
-      document.getElementById('positions-heading').textContent = `当前持仓明细（${list.length} 笔）`;
+      const rotDateText = STATE.data.us_rot_last_rebalance_date
+        ? ` · 美股轮动最近调仓 ${STATE.data.us_rot_last_rebalance_date}`
+        : '';
+      document.getElementById('positions-heading').textContent = `当前持仓明细（${list.length} 笔${rotDateText}）`;
       const wrap = document.getElementById('positions-wrap');
       if (!list.length) {
         wrap.innerHTML = '<div class="empty-state">当前筛选条件下暂无持仓</div>';
@@ -1036,7 +1061,7 @@
               <th>买点类型</th>
               <th>建仓时间</th>
               <th class="num">成本 → 现价</th>
-              <th class="num">当前止损</th>
+              <th class="num">止损 / 退出机制</th>
               <th class="num">占用资金 (占比)</th>
               <th class="num">浮盈亏 (收益%)</th>
             </tr>
@@ -1045,9 +1070,18 @@
             ${list.map(p => {
               const sideCn = p.side === 'long' ? '多' : '空';
               const sideCls = p.side === 'long' ? 'up' : 'down';
-              const lev = (p.account === 'okx' && p.leverage > 1) ? `${Math.round(p.leverage)}x` : '';
+              const isRot = Boolean(p.is_rotation || p.source_tag === 'US-D4-MomRot' || String(p.entry_tag || '').includes('动量轮动'));
+              const lev = isRot
+                ? `${Math.max(1, Math.round(Number(p.leverage || 1)))}x`
+                : ((p.account === 'okx' && p.leverage > 1) ? `${Math.round(p.leverage)}x` : '');
               const shortSym = p.account === 'a_share' ? p.symbol : '';
               const shortTime = (p.entry_time || '').length >= 16 ? p.entry_time.slice(5, 16) : p.entry_time;
+              const statusPill = isRot
+                ? '<span class="pill rot" style="margin-left:4px">双周轮动</span>'
+                : (p.partial_tp_done ? '<span class="pill half" style="margin-left:4px">余半</span>' : '');
+              const stopCell = isRot
+                ? '<span class="pill rot" title="由 SPY>EMA60 与双周调仓统一管理，不触发短线噪声止损">双周轮动 · 无短线止损</span>'
+                : `${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}`;
               return `
                 <tr>
                   <td><span class="pill neutral">${esc(p.market_label)}</span></td>
@@ -1055,12 +1089,12 @@
                     <span class="sym-main">${esc(p.name)}</span>
                     ${shortSym ? `<span class="sym-sub">${esc(shortSym)}</span>` : ''}
                     <span class="pill ${sideCls}" style="margin-left:4px;padding:2px 6px;font-size:11px">${sideCn}${lev}</span>
-                    ${p.partial_tp_done ? '<span class="pill half" style="margin-left:4px">余半</span>' : ''}
+                    ${statusPill}
                   </td>
                   <td>${esc(p.entry_tag)}</td>
                   <td class="mono" style="color:var(--muted)">${esc(shortTime)}</td>
                   <td class="num">${fmtPrice(p.entry_price)} → <strong>${fmtPrice(p.last_price)}</strong></td>
-                  <td class="num">${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}</td>
+                  <td class="num">${stopCell}</td>
                   <td class="num">${fmtNum(p.margin_used, 0)} ${p.short_unit} <span style="color:var(--muted)">(${p.weight_pct.toFixed(1)}%)</span></td>
                   <td class="num ${clsSign(p.unrealized_pnl)}"><strong>${fmtSigned(p.unrealized_pnl, 2)} ${p.short_unit}</strong> (${fmtSigned(p.return_on_margin_pct, 2, '%')})</td>
                 </tr>
@@ -1252,12 +1286,13 @@
       const sideCn = trade.side === 'long' ? '做多' : '做空';
       const levTxt = `${Math.max(1, Math.round(Number(trade.leverage || 1)))}x`;
 
+      const exitPillCls = trade.exit_category === '动量轮动换仓' ? 'rot' : 'half';
       document.getElementById('modal-title').innerHTML = `
         <h3>${esc(trade.name)} <span style="color:var(--muted);font-weight:500;font-size:14px">${esc(trade.symbol)}</span></h3>
         <span class="pill neutral">${esc(mktMap[trade.market] || trade.market)}</span>
         <span class="pill ${trade.side === 'long' ? 'up' : 'down'}">${sideCn} ${levTxt}</span>
         <span class="pill neutral">${esc(trade.entry_tag)}</span>
-        <span class="pill half">${esc(trade.exit_reason)}</span>
+        <span class="pill ${exitPillCls}">${esc(trade.exit_reason)}</span>
       `;
       document.getElementById('modal-meta').textContent =
         `开仓 ${trade.entry_time} (${fmtPrice(trade.entry_price)}) → 平仓 ${trade.close_time} (${fmtPrice(trade.exit_price)}) ｜ 持仓 ${fmtNum(trade.hold_hours, 1)} 小时`;
@@ -1637,7 +1672,8 @@
       statusEl.textContent = '正在同步最新数据...';
       try {
         STATE.data = await fetchJsonWithFallback('dashboard_data.json');
-        statusEl.textContent = `最后同步：${STATE.data.updated_at} ｜ 累计平仓 ${STATE.data.overall.count} 笔 ｜ 在仓 ${STATE.data.positions.length} 笔`;
+        const rotTxt = STATE.data.us_rot_last_rebalance_date ? ` ｜ 美股轮动调仓 ${STATE.data.us_rot_last_rebalance_date}` : '';
+        statusEl.textContent = `最后同步：${STATE.data.updated_at} ｜ 累计平仓 ${STATE.data.overall.count} 笔 ｜ 在仓 ${STATE.data.positions.length} 笔${rotTxt}`;
         renderAccountCards();
         renderChart();
         renderPositions();
