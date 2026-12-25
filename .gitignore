@@ -1,0 +1,7 @@
+# Local real holdings file (private - never commit)
+holdings.json
+
+# Python cache files
+__pycache__/
+*.py[cod]
+.pytest_cache/
