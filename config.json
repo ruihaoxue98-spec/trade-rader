@@ -26,12 +26,32 @@
   },
   "core_watchlist": {
     "a_share": [
-      { "code": "002281", "name": "光迅科技", "asset_type": "stock" },
-      { "code": "301165", "name": "锐捷网络", "asset_type": "stock" },
-      { "code": "588000", "name": "科创50ETF", "asset_type": "etf" }
+      {
+        "code": "002281",
+        "name": "光迅科技",
+        "asset_type": "stock"
+      },
+      {
+        "code": "301165",
+        "name": "锐捷网络",
+        "asset_type": "stock"
+      },
+      {
+        "code": "588000",
+        "name": "科创50ETF",
+        "asset_type": "etf"
+      }
     ],
-    "okx_us_stock": ["NVDA", "MU", "SNDK", "ANT"],
-    "okx_crypto": ["BTC", "ETH"]
+    "okx_us_stock": [
+      "NVDA",
+      "MU",
+      "SNDK",
+      "ANT"
+    ],
+    "okx_crypto": [
+      "BTC",
+      "ETH"
+    ]
   },
   "hot_scan": {
     "a_share_etf_top_n": 8,
@@ -47,8 +67,34 @@
     "okx_crypto_top_movers": 8,
     "okx_us_stock_full_scan": true,
     "okx_us_stock_known_prefixes": [
-      "NVDA", "MU", "SNDK", "ANT", "AAPL", "TSLA", "MSFT", "GOOGL", "META",
-      "AMZN", "AMD", "NFLX", "COIN", "MSTR", "QQQ", "SPY", "PLTR", "AVGO"
+      "NVDA",
+      "MU",
+      "SNDK",
+      "ANT",
+      "AAPL",
+      "TSLA",
+      "MSFT",
+      "GOOGL",
+      "META",
+      "AMZN",
+      "AMD",
+      "NFLX",
+      "COIN",
+      "MSTR",
+      "QQQ",
+      "SPY",
+      "PLTR",
+      "AVGO",
+      "ORCL",
+      "CRM",
+      "INTC",
+      "QCOM",
+      "ARM",
+      "SMCI",
+      "JPM",
+      "LLY",
+      "XOM",
+      "COST"
     ]
   },
   "strategy": {
@@ -62,11 +108,11 @@
     "breakout_vol_mult": 1.5,
     "rsi_len": 14,
     "atr_len": 14,
-    "hard_stop_atr_mult": 1.5,
-    "trail_atr_mult": 2.0,
-    "trail_atr_mult_tight": 1.5,
+    "hard_stop_atr_mult": 2.0,
+    "trail_atr_mult": 3.0,
+    "trail_atr_mult_tight": 2.5,
     "partial_tp_r_mult": 1.2,
-    "partial_tp_ratio": 0.5,
+    "partial_tp_ratio": 0.0,
     "be_buffer_pct": 0.35,
     "be_lock_r_mult": 0.25,
     "step_lock_2r_floor": 1.0,
@@ -74,19 +120,35 @@
     "min_sr_atr_dist": 1.0,
     "min_stop_pct_okx_us_stock": 1.8,
     "min_stop_pct_okx_crypto": 2.0,
-    "crypto_ltf_bar": "2H",
+    "crypto_ltf_bar": "4H",
     "crypto_htf_bar": "1Dutc",
     "enable_crypto_htf_ema_align": true,
     "max_entry_ema10_atr_dist_okx_us_stock": 1.5,
     "max_entry_ema10_atr_dist_a_share": 1.2,
     "max_entry_slippage_pct": 1.5,
     "min_rr_ratio": 1.5,
-    "max_hold_hours_crypto": 72,
-    "max_hold_trading_days_stock": 3,
-    "fishtail_rsi_high": 78.0,
-    "fishtail_rsi_low": 22.0,
+    "max_hold_hours_crypto": 9999,
+    "max_hold_trading_days_stock": 999,
+    "fishtail_rsi_high": 95.0,
+    "fishtail_rsi_low": 5.0,
     "fishtail_ema_atr_dist": 2.5,
     "enable_macro_short_filter": true,
-    "us_stock_entry_window_ny": ["10:15", "15:30"]
+    "us_stock_entry_window_ny": [
+      "10:15",
+      "15:30"
+    ],
+    "enable_a_share_market_gate": true,
+    "a_share_benchmark_code": "510300",
+    "a_share_breadth_min": 0.4,
+    "enable_a_share_rs_filter": true,
+    "a_share_rs_lookback_days": 20,
+    "a_share_rs_top_pct": 0.3,
+    "us_stock_strategy_mode": "daily_momentum_rotation",
+    "us_rot_top_k": 3,
+    "us_rot_rebalance_trading_days": 10,
+    "us_rot_leverage": 1.0,
+    "us_rot_lookback_days": 60,
+    "us_rot_vol_days": 20,
+    "us_rot_spy_ema_len": 60
   }
 }
