@@ -425,5 +425,163 @@ class TestCLIAndFormatting(unittest.TestCase):
         self.assertEqual(rc2, 2)
 
 
+class TestWeChatPushAndV6Footer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.example_path = Path(__file__).resolve().parent.parent / "holdings.example.json"
+        self.book = ch.load_holdings(self.example_path)
+        self.report = ch.analyze_holdings_report(
+            self.book,
+            benchmark_code="510300",
+            fetcher=ch.make_offline_mock_fetcher(self.book),
+            bars=100,
+            sleep_sec=0.0,
+            is_mock=False,
+        )
+
+    def test_push_success_cli_token_overrides_env_and_payload_format(self) -> None:
+        """--push-token 优先于环境变量，向 PushPlus 发送 markdown 摘要，标题含日期、大盘状态与总浮盈亏。"""
+        captured = {}
+
+        class DummyResp:
+            status_code = 200
+            text = '{"code": 200, "msg": "ok"}'
+
+            @staticmethod
+            def json():
+                return {"code": 200, "msg": "ok"}
+
+        def fake_post(url, json=None, timeout=None):
+            captured["url"] = url
+            captured["json"] = json
+            captured["timeout"] = timeout
+            return DummyResp()
+
+        buf_out = io.StringIO()
+        with patch.dict("os.environ", {"PUSHPLUS_TOKEN": "env-token"}, clear=False), \
+             patch.object(ch.requests, "post", side_effect=fake_post) as mock_post, \
+             contextlib.redirect_stdout(buf_out):
+            ok = ch.push_holdings_report_to_wechat(self.report, push_token="cli-token", is_offline_mock=False)
+
+        self.assertTrue(ok)
+        mock_post.assert_called_once()
+        self.assertEqual(captured["url"], "https://www.pushplus.plus/send")
+        self.assertEqual(captured["timeout"], 10)
+        payload = captured["json"]
+        self.assertEqual(payload["token"], "cli-token")
+        self.assertEqual(payload["template"], "markdown")
+        self.assertIn(self.report.generated_at[:10], payload["title"])
+        self.assertIn(self.report.benchmark.trend_label, payload["title"])
+        self.assertIn("浮盈亏", payload["title"])
+        self.assertIn("### A股/ETF 持仓体检摘要", payload["content"])
+        self.assertIn("微信推送成功", buf_out.getvalue())
+
+    def test_push_falls_back_to_env_token_via_cli(self) -> None:
+        """未传 --push-token 时自动读取环境变量 PUSHPLUS_TOKEN。"""
+        captured = {}
+
+        class DummyResp:
+            status_code = 200
+            text = '{"code": 200}'
+
+            @staticmethod
+            def json():
+                return {"code": 200}
+
+        def fake_post(url, json=None, timeout=None):
+            captured["token"] = json["token"]
+            return DummyResp()
+
+        mock_fetcher = ch.make_offline_mock_fetcher(self.book)
+        buf_out = io.StringIO()
+        with patch.dict("os.environ", {"PUSHPLUS_TOKEN": "env-secret-123"}, clear=False), \
+             patch.object(ch, "fetch_a_share_daily_klines", side_effect=mock_fetcher), \
+             patch.object(ch.time, "sleep"), \
+             patch.object(ch.requests, "post", side_effect=fake_post) as mock_post, \
+             contextlib.redirect_stdout(buf_out):
+            rc = ch.main(["--file", str(self.example_path), "--push"])
+
+        self.assertEqual(rc, 0)
+        mock_post.assert_called_once()
+        self.assertEqual(captured["token"], "env-secret-123")
+
+    def test_push_missing_token_degrades_without_network(self) -> None:
+        """缺少 --push-token 且未设 PUSHPLUS_TOKEN 时严禁发网络请求并打印模拟提示。"""
+        buf_out = io.StringIO()
+        with patch.dict("os.environ", {"PUSHPLUS_TOKEN": ""}, clear=False), \
+             patch.object(ch.requests, "post") as mock_post, \
+             contextlib.redirect_stdout(buf_out):
+            ok = ch.push_holdings_report_to_wechat(self.report, push_token="", is_offline_mock=False)
+
+        self.assertFalse(ok)
+        mock_post.assert_not_called()
+        out = buf_out.getvalue()
+        self.assertIn("微信推送模拟提示", out)
+        self.assertIn("PUSHPLUS_TOKEN", out)
+
+    def test_push_blocked_in_offline_mock_mode_even_with_token(self) -> None:
+        """同时传入 --offline-mock 与 --push-token 时严禁发真实网络请求。"""
+        buf_out = io.StringIO()
+        with patch.dict("os.environ", {"PUSHPLUS_TOKEN": "env-token"}, clear=False), \
+             patch.object(ch.requests, "post") as mock_post, \
+             contextlib.redirect_stdout(buf_out):
+            rc = ch.main([
+                "--file", str(self.example_path),
+                "--offline-mock", "--markdown", "--push", "--push-token", "cli-token",
+            ])
+
+        self.assertEqual(rc, 0)
+        mock_post.assert_not_called()
+        out = buf_out.getvalue()
+        self.assertIn("微信推送模拟提示", out)
+        self.assertIn("--offline-mock", out)
+
+    def test_push_handles_http_non_200_and_network_exception_gracefully(self) -> None:
+        """HTTP 非 200、接口返回异常或网络超时时均打印告警且不崩溃。"""
+        class BadHttpResp:
+            status_code = 502
+            text = "Bad Gateway"
+
+        err1 = io.StringIO()
+        with patch.object(ch.requests, "post", return_value=BadHttpResp()), \
+             contextlib.redirect_stderr(err1):
+            ok1 = ch.push_holdings_report_to_wechat(self.report, push_token="tok", is_offline_mock=False)
+        self.assertFalse(ok1)
+        self.assertIn("HTTP 状态码 502", err1.getvalue())
+
+        class BadBizResp:
+            status_code = 200
+            text = '{"code": 900, "msg": "invalid token"}'
+
+            @staticmethod
+            def json():
+                return {"code": 900, "msg": "invalid token"}
+
+        err2 = io.StringIO()
+        with patch.object(ch.requests, "post", return_value=BadBizResp()), \
+             contextlib.redirect_stderr(err2):
+            ok2 = ch.push_holdings_report_to_wechat(self.report, push_token="tok", is_offline_mock=False)
+        self.assertFalse(ok2)
+        self.assertIn("接口返回异常", err2.getvalue())
+
+        err3 = io.StringIO()
+        with patch.object(ch.requests, "post", side_effect=ch.requests.Timeout("connect timeout")), \
+             contextlib.redirect_stderr(err3):
+            ok3 = ch.push_holdings_report_to_wechat(self.report, push_token="tok", is_offline_mock=False)
+        self.assertFalse(ok3)
+        self.assertIn("网络异常", err3.getvalue())
+
+    def test_portfolio_send_wechat_push_footer_uses_v6(self) -> None:
+        """radar/portfolio.py 中 send_wechat_push 页脚应已更新为 v6 模拟盘已同步。"""
+        import monitor
+
+        buf_out = io.StringIO()
+        with patch.dict("os.environ", {"PUSHPLUS_TOKEN": ""}, clear=False), \
+             contextlib.redirect_stdout(buf_out):
+            monitor.send_wechat_push("测试页脚", ["- 行内容"])
+        out = buf_out.getvalue()
+        self.assertIn("v6 模拟盘已同步", out)
+        self.assertNotIn("v3 模拟盘已同步", out)
+
+
 if __name__ == "__main__":
     unittest.main()

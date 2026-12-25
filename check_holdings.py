@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -37,6 +38,8 @@ DEFAULT_BENCHMARK_CODE = "510300"
 DEFAULT_BENCHMARK_NAME = "沪深300ETF"
 DEFAULT_BARS = 140
 MIN_INDICATOR_BARS = 20
+PUSHPLUS_URL = "https://www.pushplus.plus/send"
+PUSHPLUS_TIMEOUT = 10
 
 # ==================== 风险规则阈值常量 ====================
 MAX_SINGLE_WEIGHT_PCT = 25.0
@@ -1028,6 +1031,82 @@ def format_markdown_report(report: PortfolioHealthReport) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+# ==================== 微信推送（PushPlus） ====================
+def build_push_title(report: PortfolioHealthReport) -> str:
+    """构造微信推送标题：包含日期、大盘状态与总浮盈亏简报。"""
+    date_str = str(report.generated_at or "").strip()[:10]
+    if not date_str and report.benchmark.indicators is not None:
+        date_str = report.benchmark.indicators.as_of_date
+    b = report.benchmark
+    return (
+        f"【持仓体检 {date_str}】{b.name}:{b.trend_label}｜"
+        f"浮盈亏 {report.total_pnl_amount:+,.0f}元({report.total_pnl_pct:+.2f}%)"
+    )
+
+
+def push_holdings_report_to_wechat(
+    report: PortfolioHealthReport,
+    push_token: Optional[str] = None,
+    is_offline_mock: bool = False,
+) -> bool:
+    """
+    通过 PushPlus 将 Markdown 格式持仓体检摘要推送至微信。
+    - 优先使用 --push-token，未提供时回退环境变量 PUSHPLUS_TOKEN；
+    - 离线演练（--offline-mock）或未配置 token 时严禁发起真实网络请求，仅在终端打印模拟推送提示；
+    - HTTP 非 200、接口错误或网络异常时打印清晰告警而不崩溃。
+    """
+    title = build_push_title(report)
+    md_content = format_markdown_report(report)
+    token = (push_token or "").strip() or os.environ.get("PUSHPLUS_TOKEN", "").strip()
+
+    if is_offline_mock:
+        print(
+            f"\n[微信推送模拟提示] 当前为 --offline-mock 离线模式，已拦截真实网络请求（未发送 PushPlus）。\n"
+            f"  推送标题: {title}\n"
+            f"  模板类型: markdown｜正文长度: {len(md_content)} 字符\n"
+        )
+        return False
+
+    if not token:
+        print(
+            f"\n[微信推送模拟提示] 未提供 --push-token 且未配置环境变量 PUSHPLUS_TOKEN，已跳过真实网络推送。\n"
+            f"  推送标题: {title}\n"
+            f"  模板类型: markdown｜正文长度: {len(md_content)} 字符\n"
+        )
+        return False
+
+    payload = {
+        "token": token,
+        "title": title,
+        "content": md_content,
+        "template": "markdown",
+    }
+    try:
+        resp = requests.post(PUSHPLUS_URL, json=payload, timeout=PUSHPLUS_TIMEOUT)
+        if resp.status_code != 200:
+            print(
+                f"[PushPlus 告警] 微信推送失败，HTTP 状态码 {resp.status_code}: {resp.text[:200]}",
+                file=sys.stderr,
+            )
+            return False
+        try:
+            res = resp.json()
+        except ValueError:
+            print(
+                f"[PushPlus 告警] 微信推送响应非合法 JSON: {resp.text[:200]}",
+                file=sys.stderr,
+            )
+            return False
+        if not isinstance(res, dict) or res.get("code") != 200:
+            print(f"[PushPlus 告警] 微信推送接口返回异常: {res}", file=sys.stderr)
+            return False
+        print(f"[微信推送成功] {title}")
+        return True
+    except Exception as exc:
+        print(f"[PushPlus 告警] 微信推送网络异常: {exc}", file=sys.stderr)
+        return False
+
+
 # ==================== CLI 入口 ====================
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -1058,6 +1137,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--offline-mock",
         action="store_true",
         help="使用离线确定性模拟 K 线进行 dry-run 演练（不访问外网）",
+    )
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help="通过 PushPlus 将 Markdown 持仓体检摘要推送至微信（离线或无 token 时仅打印模拟提示）",
+    )
+    parser.add_argument(
+        "--push-token",
+        default="",
+        help="PushPlus 推送 Token（优先使用；未提供时读取环境变量 PUSHPLUS_TOKEN）",
     )
     return parser
 
@@ -1091,6 +1180,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     output = format_markdown_report(report) if args.markdown else format_text_report(report)
     print(output, end="" if output.endswith("\n") else "\n")
+
+    if args.push:
+        push_holdings_report_to_wechat(
+            report,
+            push_token=args.push_token,
+            is_offline_mock=args.offline_mock,
+        )
     return 0
 
 

@@ -129,7 +129,7 @@ def send_wechat_push(title: str, lines: List[str], portfolio: Optional[Dict[str,
     body_lines = list(lines)
     if portfolio is not None:
         body_lines.extend(resolve("format_positions_snapshot_lines", format_positions_snapshot_lines)(portfolio))
-    footer = f"\n\n> 扫描时间：{resolve('now_bj', now_bj)().strftime('%Y-%m-%d %H:%M:%S')} (UTC+8) ｜ v3 模拟盘已同步"
+    footer = f"\n\n> 扫描时间：{resolve('now_bj', now_bj)().strftime('%Y-%m-%d %H:%M:%S')} (UTC+8) ｜ v6 模拟盘已同步"
     md_content = "\n".join(body_lines) + footer
 
     if not token:
