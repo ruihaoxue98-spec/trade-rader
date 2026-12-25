@@ -1,7 +1,10 @@
+# Local real holdings file (private - never commit)
+holdings.json
+
 # Local backtest candle cache (never commit raw cached CSVs)
 cache_crypto_daily/
 
-# Python artifacts
+# Python cache files
 __pycache__/
 *.py[cod]
 .pytest_cache/
