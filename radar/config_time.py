@@ -70,24 +70,33 @@ def load_config() -> Dict[str, Any]:
 
 def fmt_price(val: float) -> str:
     """按价格量级格式化：大数不用科学计数法，极小币价（如 0.0000012）也能保留有效精度。"""
-    a = abs(val)
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(v):
+        return "N/A"
+    a = abs(v)
     if a == 0:
         return "0.00"
     if a >= 1000:
-        return f"{val:.2f}"
+        return f"{v:.2f}"
     if a >= 10:
-        return f"{val:.3f}"
+        return f"{v:.3f}"
     if a >= 1:
-        return f"{val:.4f}"
+        return f"{v:.4f}"
     if a >= 0.01:
-        return f"{val:.5f}"
+        return f"{v:.5f}"
     digits = max(5, -int(math.floor(math.log10(a))) + 3)
-    return f"{val:.{min(digits, 10)}f}"
+    return f"{v:.{min(digits, 10)}f}"
 
 
 def count_trading_days(start_dt: datetime, end_dt: datetime, market: str = "a_share") -> int:
-    """按真实交易日计数（扣除周末及内置中美主要法定节假日）。"""
-    d1, d2 = start_dt.date(), end_dt.date()
+    """按真实交易日计数（先对齐市场本地时区，再扣除周末及内置中美主要法定节假日）。"""
+    target_tz = NY_TZ if market == "okx_us_stock" else BJ_TZ
+    s_dt = start_dt.astimezone(target_tz) if start_dt.tzinfo is not None else start_dt
+    e_dt = end_dt.astimezone(target_tz) if end_dt.tzinfo is not None else end_dt
+    d1, d2 = s_dt.date(), e_dt.date()
     if d2 <= d1:
         return 0
     holidays = US_HOLIDAYS if market == "okx_us_stock" else CN_HOLIDAYS
@@ -110,6 +119,8 @@ def is_us_stock_entry_time(cfg: Dict[str, Any], dt_ny: Optional[datetime] = None
     if not cfg["strategy"].get("enable_us_stock_session_filter", True):
         return True
     cur = dt_ny or resolve("now_ny", now_ny)()
+    if cur.tzinfo is not None:
+        cur = cur.astimezone(NY_TZ)
     if cur.weekday() >= 5 or cur.date().isoformat() in US_HOLIDAYS:
         return False
     win = cfg["strategy"].get("us_stock_entry_window_ny", ["09:45", "15:30"])

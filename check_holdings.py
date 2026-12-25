@@ -285,7 +285,17 @@ def normalize_daily_df(df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
         out["volume"] = 0.0
 
     out = out.dropna(subset=["open", "high", "low", "close"])
-    out = out[(out["open"] > 0) & (out["high"] > 0) & (out["low"] > 0) & (out["close"] > 0)]
+    out = out[
+        np.isfinite(out["open"])
+        & np.isfinite(out["high"])
+        & np.isfinite(out["low"])
+        & np.isfinite(out["close"])
+        & (out["open"] > 0)
+        & (out["high"] > 0)
+        & (out["low"] > 0)
+        & (out["close"] > 0)
+    ]
+    out["volume"] = out["volume"].where(np.isfinite(out["volume"]) & (out["volume"] >= 0), 0.0)
     out = out.drop_duplicates(subset=["ts"], keep="last").sort_values("ts").reset_index(drop=True)
     if out.empty:
         return None
@@ -302,13 +312,15 @@ def _fetch_daily_tencent(code: str, bars: int = DEFAULT_BARS) -> Optional[pd.Dat
             resp = requests.get(url, headers=monitor.A_SHARE_HTTP_HEADERS, timeout=12)
             resp.raise_for_status()
             payload = resp.json()
-            node = (payload.get("data") or {}).get(sym) or {}
-            d_rows = node.get("qfqday") or node.get("day") or []
-            if len(d_rows) >= MIN_INDICATOR_BARS:
+            data_obj = payload.get("data") if isinstance(payload, dict) else None
+            node = data_obj.get(sym) if isinstance(data_obj, dict) else None
+            if isinstance(node, dict):
+                d_rows = node.get("qfqday") or node.get("day") or []
+            if isinstance(d_rows, list) and len(d_rows) >= MIN_INDICATOR_BARS:
                 break
         except Exception:
             continue
-    if len(d_rows) < MIN_INDICATOR_BARS:
+    if not isinstance(d_rows, list) or len(d_rows) < MIN_INDICATOR_BARS:
         return None
 
     rows = []
@@ -605,9 +617,14 @@ def evaluate_holding_risk_tags(
     indicators: DailyIndicators,
     weight_pct: float,
     pnl_pct: float,
+    *,
+    stale_trading_days: int = 0,
 ) -> List[str]:
-    """根据仓位、均线、支撑位与浮盈亏生成单票风险提示标签。"""
+    """根据仓位、均线、支撑位、停牌滞后与浮盈亏生成单票风险提示标签。"""
     tags: List[str] = []
+
+    if stale_trading_days >= 2:
+        tags.append(f"疑似停牌(行情滞后{stale_trading_days}交易日)")
 
     if weight_pct > MAX_SINGLE_WEIGHT_PCT:
         tags.append(f"单票仓位>{int(MAX_SINGLE_WEIGHT_PCT)}%")
@@ -646,6 +663,8 @@ def evaluate_portfolio_risk_tags(
 ) -> List[str]:
     """生成组合与大盘共振级风险提示标签。"""
     tags: List[str] = []
+    if benchmark.indicators is None:
+        tags.append(f"大盘基准({benchmark.code})行情拉取失败")
     if benchmark.indicators is not None and benchmark.indicators.price < benchmark.indicators.ema60:
         tags.append("大盘跌破EMA60")
     if benchmark.trend_code == "BEAR" and equity_position_pct > BEAR_HIGH_POSITION_PCT:
@@ -658,6 +677,14 @@ def evaluate_portfolio_risk_tags(
 
 
 # ==================== 核心体检分析编排 ====================
+def _parse_as_of_date(date_str: str) -> Optional[Any]:
+    try:
+        from datetime import datetime as _dt
+        return _dt.strptime(str(date_str).strip()[:10], "%Y-%m-%d").replace(tzinfo=monitor.BJ_TZ)
+    except Exception:
+        return None
+
+
 def analyze_holdings_report(
     book: HoldingsBook,
     *,
@@ -678,7 +705,10 @@ def analyze_holdings_report(
         if code not in kline_cache:
             if kline_cache and sleep_sec > 0:
                 time.sleep(sleep_sec)
-            kline_cache[code] = fetch_fn(code, asset_type, bars)
+            try:
+                kline_cache[code] = fetch_fn(code, asset_type, bars)
+            except Exception as exc:
+                kline_cache[code] = (None, str(exc) or exc.__class__.__name__)
         return kline_cache[code]
 
     # 1. 拉取基准 510300（沪深300ETF）
@@ -738,7 +768,7 @@ def analyze_holdings_report(
 
         mv = h.shares * ind.price
         pnl_amt = mv - cost_val
-        pnl_pct = (ind.price - h.cost) / h.cost * 100.0
+        pnl_pct = ((ind.price - h.cost) / h.cost * 100.0) if (h.shares > 0 and h.cost > 0) else 0.0
         total_market_value += mv
         total_cost_value += cost_val
 
@@ -756,18 +786,34 @@ def analyze_holdings_report(
             )
         )
 
-    # 3. 汇总总资产与仓位占比，评估风险标签
+    # 3. 汇总总资产与仓位占比，评估风险标签（含停牌/行情滞后检测）
     total_equity = book.cash + total_market_value
     cash_weight_pct = (book.cash / total_equity * 100.0) if total_equity > 0 else 0.0
     equity_position_pct = (total_market_value / total_equity * 100.0) if total_equity > 0 else 0.0
     total_pnl_amount = total_market_value - total_cost_value
     total_pnl_pct = (total_pnl_amount / total_cost_value * 100.0) if total_cost_value > 0 else 0.0
 
+    ref_dt = _parse_as_of_date(benchmark.indicators.as_of_date) if benchmark.indicators is not None else None
+    if ref_dt is None:
+        holding_dts = [
+            dt for x in analyses if x.data_ok and x.indicators is not None
+            for dt in (_parse_as_of_date(x.indicators.as_of_date),) if dt is not None
+        ]
+        if holding_dts:
+            ref_dt = max(holding_dts)
+
     for item in analyses:
         if item.data_ok and item.indicators is not None and item.market_value is not None and item.pnl_pct is not None:
             weight_pct = (item.market_value / total_equity * 100.0) if total_equity > 0 else 0.0
             item.weight_pct = weight_pct
-            item.risk_tags = evaluate_holding_risk_tags(item.indicators, weight_pct, item.pnl_pct)
+            stale_td = 0
+            if ref_dt is not None:
+                item_dt = _parse_as_of_date(item.indicators.as_of_date)
+                if item_dt is not None:
+                    stale_td = monitor.count_trading_days(item_dt, ref_dt, market="a_share")
+            item.risk_tags = evaluate_holding_risk_tags(
+                item.indicators, weight_pct, item.pnl_pct, stale_trading_days=stale_td
+            )
 
     # 按仓位占比降序排列（行情失败条目排在末尾）
     analyses.sort(
@@ -1025,6 +1071,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     try:
+        norm_benchmark = normalize_a_share_code(args.benchmark)
         book = load_holdings(args.file)
     except (FileNotFoundError, ValueError) as exc:
         print(f"输入错误: {exc}", file=sys.stderr)
@@ -1035,7 +1082,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     report = analyze_holdings_report(
         book,
-        benchmark_code=args.benchmark,
+        benchmark_code=norm_benchmark,
         fetcher=fetcher,
         bars=args.bars,
         sleep_sec=sleep_sec,

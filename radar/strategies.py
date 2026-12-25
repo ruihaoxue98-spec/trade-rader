@@ -60,6 +60,17 @@ from radar.portfolio import (
 )
 
 
+def _parse_dt_in_tz(raw: Any, target_tz: Any) -> Optional[datetime]:
+    """解析 ISO 时间/日期字符串并安全对齐目标时区（naive 附加目标时区，aware 做时区转换）。"""
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).strip())
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=target_tz) if dt.tzinfo is None else dt.astimezone(target_tz)
+
+
 def evaluate_entry_signal(
     df_ltf: pd.DataFrame,
     df_htf: pd.DataFrame,
@@ -91,23 +102,35 @@ def evaluate_entry_signal(
         return None
 
     h_cur, h_prev = htf_closed.iloc[-1], htf_closed.iloc[-2]
-    htf_bull = float(h_cur["close"]) > float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) > float(h_prev["ema_mid"])
-    htf_bear = float(h_cur["close"]) < float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) < float(h_prev["ema_mid"])
+    h_close, h_ema_cur, h_ema_prev = float(h_cur["close"]), float(h_cur["ema_mid"]), float(h_prev["ema_mid"])
+    if not (math.isfinite(h_close) and math.isfinite(h_ema_cur) and math.isfinite(h_ema_prev)):
+        return None
+    htf_bull = h_close > h_ema_cur and h_ema_cur > h_ema_prev
+    htf_bear = h_close < h_ema_cur and h_ema_cur < h_ema_prev
     if require_htf_ema_align:
         h_e10 = float(h_cur["ema_fast"])
         h_e20 = float(h_cur["ema_mid"])
         h_e60 = float(h_cur["ema_slow"])
+        if not (math.isfinite(h_e10) and math.isfinite(h_e20) and math.isfinite(h_e60)):
+            return None
         htf_bull = htf_bull and (h_e10 > h_e20 > h_e60)
         htf_bear = htf_bear and (h_e10 < h_e20 < h_e60)
 
     cur, prev = ltf_closed.iloc[-1], ltf_closed.iloc[-2]
     sig_price = float(cur["close"])
     atr = float(cur["atr"])
-    vol_ratio = float(cur["volume"]) / max(float(cur["vol_sma"]), 1e-9)
+    vol_val = float(cur["volume"])
+    vol_sma = float(cur["vol_sma"])
+    vol_ratio = vol_val / max(vol_sma, 1e-9) if (math.isfinite(vol_val) and math.isfinite(vol_sma)) else 0.0
     rsi = float(cur["rsi"])
     signal_bar_id = str(cur["ts"]) if "ts" in cur and pd.notna(cur["ts"]) else f"idx_{len(ltf_closed)-1}_{sig_price:.4f}"
 
-    if sig_price <= 0 or live_price <= 0 or atr <= 0:
+    if (
+        not all(math.isfinite(x) for x in (sig_price, live_price, atr, rsi, vol_ratio))
+        or sig_price <= 0
+        or live_price <= 0
+        or atr <= 0
+    ):
         return None
 
     # 滑点/追高校验：现价偏离信号收盘价过大则放弃追单
@@ -138,25 +161,25 @@ def evaluate_entry_signal(
             # 防追高过滤：已收盘信号 K 线偏离 EMA10 超过阈值 ATR 倍数则放弃追高
             if max_ema10_atr_dist is not None:
                 dist_ema10_atr = (sig_price - float(cur["ema_fast"])) / atr
-                if dist_ema10_atr > float(max_ema10_atr_dist):
+                if not math.isfinite(dist_ema10_atr) or dist_ema10_atr > float(max_ema10_atr_dist):
                     return None
             # 双向滑点校验：既不追高，也不在假突破反向暴跌时硬接飞刀
             if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
                 return None
             struct_stop = float(cur["swing_low_5"]) - 0.5 * atr
             # 现价已跌破信号结构止损位，说明突破失效，直接放弃
-            if live_price <= struct_stop:
+            if not math.isfinite(struct_stop) or live_price <= struct_stop:
                 return None
             raw_stop = max(struct_stop, live_price - s["hard_stop_atr_mult"] * atr)
             if raw_stop >= live_price * 0.996:
                 raw_stop = live_price - 1.0 * atr
             if min_stop_pct > 0 and (live_price - raw_stop) / live_price * 100.0 < min_stop_pct:
                 raw_stop = live_price * (1.0 - min_stop_pct / 100.0)
-            if live_price <= raw_stop:
+            if not math.isfinite(raw_stop) or live_price <= raw_stop:
                 return None
             stop_pct = (live_price - raw_stop) / live_price * 100.0
             rr = max(res - live_price, 0.0) / max(live_price - raw_stop, 1e-9)
-            if rr < s["min_rr_ratio"]:
+            if not math.isfinite(rr) or rr < s["min_rr_ratio"]:
                 return None
 
             tag = "买点B-放量突破" if long_breakout else "买点A-顺势回踩"
@@ -190,25 +213,25 @@ def evaluate_entry_signal(
             # 对称防追空过滤：已收盘信号 K 线向下偏离 EMA10 超过阈值 ATR 倍数则放弃追空
             if max_ema10_atr_dist is not None:
                 dist_ema10_atr = (float(cur["ema_fast"]) - sig_price) / atr
-                if dist_ema10_atr > float(max_ema10_atr_dist):
+                if not math.isfinite(dist_ema10_atr) or dist_ema10_atr > float(max_ema10_atr_dist):
                     return None
             # 双向滑点校验：既不追空，也不在假破位反向暴拉时硬扛空单
             if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
                 return None
             struct_stop = float(cur["swing_high_5"]) + 0.5 * atr
             # 现价已涨破信号结构止损位，说明破位失效，直接放弃
-            if live_price >= struct_stop:
+            if not math.isfinite(struct_stop) or live_price >= struct_stop:
                 return None
             raw_stop = min(struct_stop, live_price + s["hard_stop_atr_mult"] * atr)
             if raw_stop <= live_price * 1.004:
                 raw_stop = live_price + 1.0 * atr
             if min_stop_pct > 0 and (raw_stop - live_price) / live_price * 100.0 < min_stop_pct:
                 raw_stop = live_price * (1.0 + min_stop_pct / 100.0)
-            if live_price >= raw_stop:
+            if not math.isfinite(raw_stop) or live_price >= raw_stop:
                 return None
             stop_pct = (raw_stop - live_price) / live_price * 100.0
             rr = max(live_price - sup, 0.0) / max(raw_stop - live_price, 1e-9)
-            if rr < s["min_rr_ratio"]:
+            if not math.isfinite(rr) or rr < s["min_rr_ratio"]:
                 return None
 
             tag = "空点B-放量破位" if short_breakout else "空点A-反弹受阻"
@@ -258,6 +281,11 @@ def manage_open_position(
     atr = float(closed_df.iloc[-1]["atr"])
     side, entry_price = pos["side"], float(pos["entry_price"])
     init_risk, notional, margin_used = float(pos["init_risk"]), float(pos["notional"]), float(pos["margin_used"])
+    if (
+        not (math.isfinite(price) and price > 0 and math.isfinite(entry_price) and entry_price > 0)
+        or not math.isfinite(atr)
+    ):
+        return
 
     pnl_ratio = (price - entry_price) / entry_price if side == "long" else (entry_price - price) / entry_price
     pos["unrealized_pnl"] = round(max(notional * pnl_ratio, -margin_used), 2)
@@ -265,13 +293,13 @@ def manage_open_position(
     prev_adv = float(pos.get("adverse_price", entry_price))
     pos["adverse_price"] = min(prev_adv, price) if side == "long" else max(prev_adv, price)
 
-    entry_dt = datetime.fromisoformat(pos["entry_time"])
     now_dt = _now_bj()
-    hours_held = (now_dt - entry_dt).total_seconds() / 3600.0
+    entry_dt = _parse_dt_in_tz(pos.get("entry_time"), BJ_TZ) or now_dt
+    hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
 
     # A 股 T+1 提前拦截（跨境/黄金等 T+0 ETF 放行）：买入当日只更新浮盈与极值，不发保本提示也不平仓
     is_t0_etf = (acc_key == "a_share") and _is_a_share_t0_etf(symbol, str(pos.get("name", "")))
-    if acc_key == "a_share" and (not is_t0_etf) and entry_dt.date() == now_dt.date():
+    if acc_key == "a_share" and (not is_t0_etf) and entry_dt.date() >= now_dt.date():
         if side == "long":
             pos["extreme_price"] = max(float(pos["extreme_price"]), price)
         else:
@@ -290,13 +318,19 @@ def manage_open_position(
         # 统一以 K 线开盘时刻作为基准（东方财富 A 股 60m ts 为收盘时刻，减 1h 对齐为开盘时刻），
         # last_checked_ts 也存开盘时刻，避免相邻两根 60m K 线（如 10:30 与 11:30）因 > 比较漏检
         bar_open_ts = (closed_df["ts"] - 3600_000) if acc_key == "a_share" else closed_df["ts"]
-        latest_closed_ts = max(last_checked_ts, int(bar_open_ts.iloc[-1]))
+        last_open_ts = bar_open_ts.iloc[-1]
+        if pd.notna(last_open_ts) and math.isfinite(float(last_open_ts)):
+            latest_closed_ts = max(last_checked_ts, int(last_open_ts))
         new_bars = closed_df[bar_open_ts > check_after_ms]
-        if not new_bars.empty:
-            if side == "long" and float(new_bars["low"].min()) <= old_trail_stop:
-                intrabar_hit = True
-            elif side != "long" and float(new_bars["high"].max()) >= old_trail_stop:
-                intrabar_hit = True
+        if not new_bars.empty and math.isfinite(old_trail_stop):
+            if side == "long":
+                bar_low = float(new_bars["low"].min())
+                if math.isfinite(bar_low) and bar_low <= old_trail_stop:
+                    intrabar_hit = True
+            else:
+                bar_high = float(new_bars["high"].max())
+                if math.isfinite(bar_high) and bar_high >= old_trail_stop:
+                    intrabar_hit = True
     pos["last_checked_ts"] = latest_closed_ts
 
     # 2) 若盘中已触发止损，则不再更新极值与锁盈位（避免反弹后把硬止损误标成移动止盈）
@@ -462,7 +496,7 @@ def manage_open_position(
 
     # 若由盘中破止损触发（且后续反弹），按止损价与现价中更差者结算（既还原真实止损价，也保留跳空滑点）
     exit_price = price
-    if intrabar_hit and exit_category in ("初始硬止损", "吊灯移动止盈"):
+    if intrabar_hit and exit_category in ("初始硬止损", "吊灯移动止盈") and math.isfinite(old_trail_stop) and old_trail_stop > 0:
         exit_price = min(price, old_trail_stop) if side == "long" else max(price, old_trail_stop)
         pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
 
@@ -584,9 +618,11 @@ def _close_us_rotation_position(
 ) -> None:
     acc = portfolio["okx"]
     pos = acc["positions"].get(symbol)
-    if not pos or exit_price <= 0:
+    if not pos or not math.isfinite(exit_price) or exit_price <= 0:
         return
     entry_price = float(pos["entry_price"])
+    if not math.isfinite(entry_price) or entry_price <= 0:
+        return
     notional = float(pos["notional"])
     margin_used = float(pos["margin_used"])
     side = pos.get("side", "long")
@@ -595,7 +631,7 @@ def _close_us_rotation_position(
         "okx", symbol, pos, notional, margin_used, pnl_ratio, cfg
     )
     now_dt = resolve("now_bj", now_bj)()
-    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    entry_dt = _parse_dt_in_tz(pos.get("entry_time"), BJ_TZ) or now_dt
     hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
     row = {
         "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|rot",
@@ -686,12 +722,14 @@ def run_us_stock_daily_rotation(
             df_1h = _fetch_okx(sym, bar="1H", limit=5)
             if df_1h is not None and len(df_1h) > 0:
                 px = float(df_1h.iloc[-1]["close"])
-                live_px_cache[sym] = px
-                pos = acc["positions"][sym]
-                pos["last_price"] = px
-                ep = float(pos["entry_price"])
-                pnl_r = (px - ep) / ep if pos.get("side", "long") == "long" else (ep - px) / ep
-                pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
+                if math.isfinite(px) and px > 0:
+                    live_px_cache[sym] = px
+                    pos = acc["positions"][sym]
+                    pos["last_price"] = px
+                    ep = float(pos["entry_price"])
+                    if math.isfinite(ep) and ep > 0:
+                        pnl_r = (px - ep) / ep if pos.get("side", "long") == "long" else (ep - px) / ep
+                        pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
         except Exception as exc:
             print(f"[美股轮动盯市跳过] {sym}: {exc}")
         _time.sleep(0.1)
@@ -703,14 +741,12 @@ def run_us_stock_daily_rotation(
     today_ny_str = dt_ny_now.date().isoformat()
     last_rebal_str = portfolio.get("us_rot_last_rebalance_date")
     if last_rebal_str:
-        try:
-            last_dt = datetime.fromisoformat(last_rebal_str).replace(tzinfo=NY_TZ)
+        last_dt = _parse_dt_in_tz(last_rebal_str, NY_TZ)
+        if last_dt is not None:
             td_since = _count_td(last_dt, dt_ny_now, market="okx_us_stock")
             if td_since < rebal_td:
                 print(f"[美股动量轮动] 距上次调仓({last_rebal_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
                 return
-        except Exception:
-            pass
 
     print(f"[美股动量轮动] 触发双周调仓评估（Top {top_k}, 杠杆 {rot_lev:.1f}x）...")
     spy_inst = next((inst for inst, _ in us_targets if _extract_base(inst) == "SPY"), "SPY-USDT-SWAP")
@@ -719,8 +755,11 @@ def run_us_stock_daily_rotation(
         print("[美股动量轮动告警] 无法获取完整 SPY 日线数据，本轮跳过调仓（Fail-Safe）。")
         return
 
-    spy_ema = float(df_spy["close"].ewm(span=spy_ema_len, adjust=False).mean().iloc[-1])
-    spy_close = float(df_spy["close"].iloc[-1])
+    spy_ema = float(df_spy["close"].astype(float).ewm(span=spy_ema_len, adjust=False).mean().iloc[-1])
+    spy_close = float(df_spy["close"].astype(float).iloc[-1])
+    if not (math.isfinite(spy_close) and math.isfinite(spy_ema) and spy_close > 0 and spy_ema > 0):
+        print("[美股动量轮动告警] SPY 日线数据含非有限值，本轮跳过调仓（Fail-Safe）。")
+        return
     spy_healthy = spy_close > spy_ema
     print(f"[美股动量轮动] SPY 日线收盘 {spy_close:.2f} vs EMA{spy_ema_len} {spy_ema:.2f} -> {'多头开启' if spy_healthy else '防守空仓'}")
 
@@ -731,15 +770,33 @@ def run_us_stock_daily_rotation(
             if ticker in ("SPY", "QQQ"):
                 continue
             df_d, live_px = _fetch_us_daily(inst_id, ticker)
-            if df_d is None or live_px is None or len(df_d) < lb_days + 2:
+            if (
+                df_d is None
+                or live_px is None
+                or not math.isfinite(float(live_px))
+                or float(live_px) <= 0
+                or len(df_d) < lb_days + 2
+            ):
                 continue
             c = df_d["close"].astype(float)
-            ret60 = float(c.iloc[-1] / c.iloc[-1 - lb_days] - 1.0)
+            c_last = float(c.iloc[-1])
+            c_prev = float(c.iloc[-1 - lb_days])
+            if not (math.isfinite(c_last) and math.isfinite(c_prev) and c_last > 0 and c_prev > 0):
+                continue
+            ret60 = float(c_last / c_prev - 1.0)
             vol20 = float(c.pct_change().tail(vol_days).std())
             ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
-            if ret60 > 0 and float(c.iloc[-1]) > ema20 and vol20 > 1e-9:
+            if (
+                math.isfinite(ret60)
+                and math.isfinite(vol20)
+                and math.isfinite(ema20)
+                and ret60 > 0
+                and c_last > ema20
+                and vol20 > 1e-9
+            ):
                 score = ret60 / vol20
-                target_entries.append((inst_id, ticker, live_px, score))
+                if math.isfinite(score):
+                    target_entries.append((inst_id, ticker, float(live_px), score))
             _time.sleep(0.1)
         target_entries.sort(key=lambda x: x[3], reverse=True)
         target_entries = target_entries[:top_k]
@@ -751,7 +808,13 @@ def run_us_stock_daily_rotation(
             px = live_px_cache.get(sym)
             if px is None:
                 df_tmp = _fetch_okx(sym, bar="1H", limit=2)
-                px = float(df_tmp.iloc[-1]["close"]) if df_tmp is not None and len(df_tmp) > 0 else float(acc["positions"][sym].get("last_price", 0))
+                if df_tmp is not None and len(df_tmp) > 0:
+                    cand = float(df_tmp.iloc[-1]["close"])
+                    if math.isfinite(cand) and cand > 0:
+                        px = cand
+            if px is None:
+                fallback_px = float(acc["positions"][sym].get("last_price", 0.0))
+                px = fallback_px if (math.isfinite(fallback_px) and fallback_px > 0) else 0.0
             reason = "SPY跌破EMA60触发空仓防守" if not spy_healthy else "双周动量排名跌出Top3"
             _close_us_rot(portfolio, sym, px, reason, cfg, closed_this_run)
 
@@ -762,6 +825,8 @@ def run_us_stock_daily_rotation(
 
     for inst_id, ticker, live_px, score in target_entries:
         if inst_id in acc["positions"]:
+            continue
+        if not math.isfinite(live_px) or live_px <= 0:
             continue
         if float(acc["cash"]) < slot_margin or slot_margin < 50.0:
             print(f"[美股动量轮动] 可用保证金不足（cash={acc['cash']:.1f} < {slot_margin:.1f}），跳过 {ticker}")
@@ -780,10 +845,12 @@ def run_us_stock_daily_rotation(
             "entry_time": now_iso,
             "entry_price": round(live_px, 6),
             "last_price": round(live_px, 6),
+            "init_stop": round(live_px * 0.85, 6),
             "stop_price": round(live_px * 0.85, 6),
             "trail_stop": round(live_px * 0.85, 6),
             "init_risk": round(live_px * 0.15, 6),
             "extreme_price": round(live_px, 6),
+            "adverse_price": round(live_px, 6),
             "be_moved": False,
             "partial_tp_done": True,
             "step_lock_level": 0,
@@ -794,6 +861,7 @@ def run_us_stock_daily_rotation(
             "entry_rr": f"Score:{score:.1f}",
             "last_checked_ts": int(_time.time() * 1000),
         }
+        _save_pf(portfolio)
         _send_push(
             f"【美股动量轮动建仓】{ticker} ({inst_id}) 多单",
             [
@@ -842,8 +910,12 @@ def evaluate_a_share_market_gate_and_rs(
             return False, []
         b_close = float(b_closed.iloc[-1]["close"])
         b_ema20 = float(b_closed.iloc[-1]["ema_mid"])
+        b_prev = float(b_closed.iloc[-1 - rs_lb]["close"])
+        if not (math.isfinite(b_close) and math.isfinite(b_ema20) and math.isfinite(b_prev) and b_close > 0 and b_prev > 0):
+            print(f"[A股防守门控告警] 基准 {bench_code} 日线含非有限值，安全起见本轮暂停 A 股新开仓（Fail-Safe）。")
+            return False, []
         bench_bull = b_close > b_ema20
-        bench_ret20 = float(b_closed.iloc[-1]["close"] / b_closed.iloc[-1 - rs_lb]["close"] - 1.0)
+        bench_ret20 = float(b_close / b_prev - 1.0)
         print(f"[A股防守门控] 基准 {bench_code} 收盘 {b_close:.3f} vs EMA20 {b_ema20:.3f}（20日涨跌 {bench_ret20*100:+.2f}%）")
 
     fetched: List[Tuple[Dict[str, str], pd.DataFrame, pd.DataFrame, bool, Optional[float]]] = []
@@ -854,8 +926,13 @@ def evaluate_a_share_market_gate_and_rs(
                 d_ind = _compute_indicators(df_daily, cfg)
                 d_closed, _ = _split_confirmed(d_ind)
                 if len(d_closed) >= rs_lb + 1:
-                    above_ema20 = float(d_closed.iloc[-1]["close"]) > float(d_closed.iloc[-1]["ema_mid"])
-                    ret20 = float(d_closed.iloc[-1]["close"] / d_closed.iloc[-1 - rs_lb]["close"] - 1.0)
+                    d_close = float(d_closed.iloc[-1]["close"])
+                    d_ema20 = float(d_closed.iloc[-1]["ema_mid"])
+                    d_prev = float(d_closed.iloc[-1 - rs_lb]["close"])
+                    if not (math.isfinite(d_close) and math.isfinite(d_ema20) and math.isfinite(d_prev) and d_close > 0 and d_prev > 0):
+                        continue
+                    above_ema20 = d_close > d_ema20
+                    ret20 = float(d_close / d_prev - 1.0)
                     exc = (ret20 - bench_ret20) if bench_ret20 is not None else None
                     fetched.append((item, df_daily, df_ltf, above_ema20, exc))
         except Exception as exc_e:
@@ -899,11 +976,11 @@ def _close_a_share_rotation_position(
     """
     acc = portfolio["a_share"]
     pos = acc["positions"].get(symbol)
-    if not pos or exit_price <= 0:
+    if not pos or not math.isfinite(exit_price) or exit_price <= 0:
         return False
 
     now_dt = resolve("now_bj", now_bj)()
-    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    entry_dt = _parse_dt_in_tz(pos.get("entry_time"), BJ_TZ) or now_dt
     is_t0_etf = resolve("is_a_share_t0_etf", is_a_share_t0_etf)(symbol, str(pos.get("name", "")))
     if (not is_t0_etf) and entry_dt.date() >= now_dt.date():
         pos["pending_rot_exit"] = reason
@@ -912,6 +989,8 @@ def _close_a_share_rotation_position(
         return False
 
     entry_price = float(pos["entry_price"])
+    if not math.isfinite(entry_price) or entry_price <= 0:
+        return False
     notional = float(pos["notional"])
     margin_used = float(pos["margin_used"])
     pnl_ratio = (exit_price - entry_price) / entry_price
@@ -1021,30 +1100,46 @@ def run_a_share_dual_daily_rotation(
             _time.sleep(0.15)
         return kline_cache[code]
 
+    def _try_exit_a_rot(sym: str, atype: str, reason: str) -> None:
+        pos = acc["positions"].get(sym)
+        if not pos:
+            return
+        _, px = _get_daily_and_px(sym, atype)
+        if px is None or not math.isfinite(float(px)) or float(px) <= 0:
+            # 停牌或当日行情缺失：严禁按陈旧 last_price 虚假平仓，保留 pending_rot_exit 待复牌/行情恢复后再结算
+            if pos.get("pending_rot_exit") != reason:
+                pos["pending_rot_exit"] = reason
+                _save_pf(portfolio)
+            print(
+                f"[A股动量轮动平仓顺延] {pos.get('name', sym)} ({sym}) 停牌或行情缺失，"
+                f"保留 pending_rot_exit=「{reason}」待复牌/行情恢复后执行。"
+            )
+            return
+        _close_a_rot(portfolio, sym, float(px), reason, cfg, closed_this_run)
+
     rot_open_syms = [sym for sym, p in acc["positions"].items() if _is_a_rot(p)]
     for sym in rot_open_syms:
         pos = acc["positions"][sym]
         atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
         _, px = _get_daily_and_px(sym, atype)
-        if px is not None and px > 0:
-            pos["last_price"] = round(px, 6)
+        if px is not None and math.isfinite(float(px)) and float(px) > 0:
+            px_val = float(px)
+            pos["last_price"] = round(px_val, 6)
             ep = float(pos["entry_price"])
-            if ep > 0:
-                pnl_r = (px - ep) / ep
+            if math.isfinite(ep) and ep > 0:
+                pnl_r = (px_val - ep) / ep
                 pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
 
     if not _is_a_entry():
         return
 
-    # 2) 优先清算上一交易日因 T+1 拦截顺延的待平仓轮动持仓
+    # 2) 优先清算上一交易日因 T+1 或停牌/行情缺失顺延的待平仓轮动持仓
     for sym in list(rot_open_syms):
         pos = acc["positions"].get(sym)
         if not pos or not pos.get("pending_rot_exit"):
             continue
         atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
-        _, px = _get_daily_and_px(sym, atype)
-        exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
-        _close_a_rot(portfolio, sym, exit_px, str(pos["pending_rot_exit"]), cfg, closed_this_run)
+        _try_exit_a_rot(sym, atype, str(pos["pending_rot_exit"]))
 
     # 3) 检查核心桶（10d）与卫星桶（20d）各自的独立调仓周期
     dt_bj_now = _now_bj()
@@ -1054,15 +1149,14 @@ def run_a_share_dual_daily_rotation(
         last_str = portfolio.get(date_key)
         if not last_str:
             return True
-        try:
-            last_dt = datetime.fromisoformat(str(last_str)).replace(tzinfo=BJ_TZ)
-            td_since = _count_td(last_dt, dt_bj_now, market="a_share")
-            if td_since < rebal_td:
-                print(f"[A股双桶轮动] {label}距上次调仓({last_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
-                return False
+        last_dt = _parse_dt_in_tz(last_str, BJ_TZ)
+        if last_dt is None:
             return True
-        except Exception:
-            return True
+        td_since = _count_td(last_dt, dt_bj_now, market="a_share")
+        if td_since < rebal_td:
+            print(f"[A股双桶轮动] {label}距上次调仓({last_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
+            return False
+        return True
 
     core_due = _is_bucket_due("a_rot_etf_last_rebalance_date", core_rebal_td, "核心ETF桶")
     sat_due = _is_bucket_due("a_rot_stock_last_rebalance_date", sat_rebal_td, "卫星龙头桶")
@@ -1078,6 +1172,9 @@ def run_a_share_dual_daily_rotation(
 
     bench_ema = float(df_bench["close"].astype(float).ewm(span=bench_ema_len, adjust=False).mean().iloc[-1])
     bench_close = float(df_bench["close"].astype(float).iloc[-1])
+    if not (math.isfinite(bench_close) and math.isfinite(bench_ema) and bench_close > 0 and bench_ema > 0):
+        print(f"[A股双桶轮动告警] 基准 {bench_code} 日线含非有限值，本轮跳过调仓（Fail-Safe）。")
+        return
     bench_healthy = bench_close > bench_ema
     print(f"[A股双桶轮动] 基准 {bench_code} 收盘 {bench_close:.3f} vs EMA{bench_ema_len} {bench_ema:.3f} -> {'多头开启' if bench_healthy else '全仓空仓防守'}")
 
@@ -1087,14 +1184,33 @@ def run_a_share_dual_daily_rotation(
             code = str(item["code"])
             atype = str(item.get("asset_type") or ("etf" if code.startswith(("5", "1")) else "stock"))
             df_d, live_px = _get_daily_and_px(code, atype)
-            if df_d is None or live_px is None or live_px <= 0 or len(df_d) < lb_days + 2:
+            if (
+                df_d is None
+                or live_px is None
+                or not math.isfinite(float(live_px))
+                or float(live_px) <= 0
+                or len(df_d) < lb_days + 2
+            ):
                 continue
             c = df_d["close"].astype(float)
-            ret60 = float(c.iloc[-1] / c.iloc[-1 - lb_days] - 1.0)
+            c_last = float(c.iloc[-1])
+            c_prev = float(c.iloc[-1 - lb_days])
+            if not (math.isfinite(c_last) and math.isfinite(c_prev) and c_last > 0 and c_prev > 0):
+                continue
+            ret60 = float(c_last / c_prev - 1.0)
             vol20 = float(c.pct_change().tail(vol_days).std())
             ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
-            if ret60 > 0.0 and float(c.iloc[-1]) > ema20 and vol20 > 1e-9:
-                scored.append((item, float(live_px), ret60 / vol20))
+            if (
+                math.isfinite(ret60)
+                and math.isfinite(vol20)
+                and math.isfinite(ema20)
+                and ret60 > 0.0
+                and c_last > ema20
+                and vol20 > 1e-9
+            ):
+                score = ret60 / vol20
+                if math.isfinite(score):
+                    scored.append((item, float(live_px), score))
         return scored
 
     core_targets: List[Tuple[Dict[str, str], float, float]] = []
@@ -1105,7 +1221,7 @@ def run_a_share_dual_daily_rotation(
         if sat_due:
             sat_targets = _select_top_k(_score_pool(sat_pool), sat_top_k, max_per_sector=sat_max_per_sector)
 
-    # 5) 先统一执行卖出（释放现金）：若 510300 <= EMA60，两桶全部退出防守（严格 T+1）
+    # 5) 先统一执行卖出（释放现金）：若 510300 <= EMA60，两桶全部退出防守（严格 T+1，停牌/缺价自动顺延）
     core_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_CORE_SOURCE]
     sat_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_SAT_SOURCE]
 
@@ -1116,30 +1232,18 @@ def run_a_share_dual_daily_rotation(
             if not pos:
                 continue
             atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
-            _, px = _get_daily_and_px(sym, atype)
-            exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
-            _close_a_rot(portfolio, sym, exit_px, def_reason, cfg, closed_this_run)
+            _try_exit_a_rot(sym, atype, def_reason)
     else:
         if core_due:
             core_target_codes = {str(x[0]["code"]) for x in core_targets}
             for sym in list(core_open_now):
                 if sym not in core_target_codes:
-                    pos = acc["positions"].get(sym)
-                    if not pos:
-                        continue
-                    _, px = _get_daily_and_px(sym, "etf")
-                    exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
-                    _close_a_rot(portfolio, sym, exit_px, f"核心ETF双周轮动跌出Top{core_top_k}", cfg, closed_this_run)
+                    _try_exit_a_rot(sym, "etf", f"核心ETF双周轮动跌出Top{core_top_k}")
         if sat_due:
             sat_target_codes = {str(x[0]["code"]) for x in sat_targets}
             for sym in list(sat_open_now):
                 if sym not in sat_target_codes:
-                    pos = acc["positions"].get(sym)
-                    if not pos:
-                        continue
-                    _, px = _get_daily_and_px(sym, "stock")
-                    exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
-                    _close_a_rot(portfolio, sym, exit_px, f"卫星龙头月度轮动跌出Top{sat_top_k}", cfg, closed_this_run)
+                    _try_exit_a_rot(sym, "stock", f"卫星龙头月度轮动跌出Top{sat_top_k}")
 
     # 6) 建仓新入选标的（按 50% 核心桶 + 50% 卫星桶各自预算等权分配）
     def _open_bucket_targets(
@@ -1164,6 +1268,9 @@ def run_a_share_dual_daily_rotation(
 
         rem = len(to_buy)
         for item, live_px, score in to_buy:
+            if not math.isfinite(live_px) or live_px <= 0:
+                rem = max(rem - 1, 1)
+                continue
             code = str(item["code"])
             name = str(item.get("name") or code)
             atype = str(item.get("asset_type") or ("etf" if code.startswith(("5", "1")) else "stock"))
@@ -1203,6 +1310,7 @@ def run_a_share_dual_daily_rotation(
                 "entry_rr": f"Score:{score:.1f}",
                 "last_checked_ts": int(_time.time() * 1000),
             }
+            _save_pf(portfolio)
             _send_push(
                 f"【A股动量轮动建仓】{name} ({code})",
                 [

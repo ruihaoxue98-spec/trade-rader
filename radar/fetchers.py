@@ -1,5 +1,6 @@
 """OKX、Yahoo Finance、腾讯/新浪/东方财富行情拉取与标的发现模块。"""
 
+import math
 import os
 import re
 import time
@@ -11,7 +12,7 @@ import pandas as pd
 import requests
 
 from radar._compat import resolve
-from radar.config_time import BJ_TZ, OKX_DOMAINS, _safe_float, now_bj, run_with_timeout
+from radar.config_time import BJ_TZ, OKX_DOMAINS, _safe_float, count_trading_days, now_bj, run_with_timeout
 from radar.indicators import is_htf_above_ema, split_confirmed_and_live
 
 A_SHARE_HTTP_HEADERS = {
@@ -72,8 +73,9 @@ def okx_get(path: str, params: Optional[Dict[str, Any]] = None) -> Optional[List
             r = _requests.get(f"{domain}{path}", params=params, timeout=10)
             if r.status_code == 200:
                 j = r.json()
-                if j.get("code") == "0":
-                    return j.get("data", [])
+                if isinstance(j, dict) and j.get("code") == "0":
+                    data = j.get("data", [])
+                    return data if isinstance(data, list) else []
         except Exception:
             continue
     return None
@@ -94,22 +96,42 @@ def _okx_bar_max_age_ms(bar: str) -> int:
 
 
 def fetch_okx_candles(inst_id: str, bar: str = "1H", limit: int = 100) -> Optional[pd.DataFrame]:
-    req_limit = max(int(limit), 100) if str(bar).strip() in ("1D", "1Dutc") else int(limit)
+    req_limit = max(int(limit), 100) if str(bar).strip() in ("1D", "1Dutc") else max(int(limit), 1)
+    min_bars = 30 if req_limit >= 30 else 1
     data = resolve("okx_get", okx_get)("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": str(req_limit)})
-    if not data or len(data) < 30:
+    if not data or len(data) < min_bars:
         return None
-    rows = [
-        {
-            "ts": int(item[0]),
-            "open": float(item[1]),
-            "high": float(item[2]),
-            "low": float(item[3]),
-            "close": float(item[4]),
-            "volume": float(item[5]),
-            "confirm": int(item[8]) if len(item) > 8 else 1,
-        }
-        for item in reversed(data)
-    ]
+    rows = []
+    for item in reversed(data):
+        if not isinstance(item, (list, tuple)) or len(item) < 6:
+            continue
+        try:
+            ts_val = int(item[0])
+            o_val = float(item[1])
+            h_val = float(item[2])
+            l_val = float(item[3])
+            c_val = float(item[4])
+            v_val = float(item[5])
+            conf_val = int(item[8]) if len(item) > 8 and item[8] not in (None, "") else 1
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_val, h_val, l_val, c_val)):
+            continue
+        if not math.isfinite(v_val) or v_val < 0:
+            v_val = 0.0
+        rows.append(
+            {
+                "ts": ts_val,
+                "open": o_val,
+                "high": h_val,
+                "low": l_val,
+                "close": c_val,
+                "volume": v_val,
+                "confirm": conf_val,
+            }
+        )
+    if len(rows) < min_bars:
+        return None
     df = pd.DataFrame(rows)
     # 行情新鲜度校验：按周期动态放宽上限（1H->3h, 2H->6h, 4H->12h, 1D/1Dutc->48h）
     max_age_ms = resolve("_okx_bar_max_age_ms", _okx_bar_max_age_ms)(bar)
@@ -138,13 +160,15 @@ def discover_okx_targets(cfg: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Li
     crypto_pool = []
 
     for t in tickers:
-        inst_id = t.get("instId", "")
+        if not isinstance(t, dict):
+            continue
+        inst_id = str(t.get("instId") or "")
         if not (inst_id.endswith("-USDT-SWAP") or "XPERP" in inst_id or "PERP" in inst_id):
             continue
         base = _extract_okx_base(inst_id)
-        last = float(t.get("last") or 0)
-        open24 = float(t.get("open24h") or last or 1)
-        vol_quote = float(t.get("volCcy24h") or 0) * last
+        last = _safe_float(t.get("last"), 0.0)
+        open24 = _safe_float(t.get("open24h"), 0.0) or last or 1.0
+        vol_quote = _safe_float(t.get("volCcy24h"), 0.0) * last
         chg_pct = (last - open24) / open24 * 100.0 if open24 > 0 else 0.0
 
         if base in us_prefixes:
@@ -205,29 +229,37 @@ def _fetch_a_share_tencent(code: str) -> Tuple[Optional[pd.DataFrame], Optional[
             r_d = _requests.get(d_url, headers=A_SHARE_HTTP_HEADERS, timeout=12)
             r_d.raise_for_status()
             j_d = r_d.json()
-            node_d = (j_d.get("data") or {}).get(sym) or {}
-            d_rows = node_d.get("qfqday") or node_d.get("day") or []
-            if len(d_rows) >= 35:
+            data_d = j_d.get("data") if isinstance(j_d, dict) else None
+            node_d = data_d.get(sym) if isinstance(data_d, dict) else None
+            if isinstance(node_d, dict):
+                d_rows = node_d.get("qfqday") or node_d.get("day") or []
+            if isinstance(d_rows, list) and len(d_rows) >= 35:
                 break
         except Exception:
             continue
-    if len(d_rows) < 35:
+    if not isinstance(d_rows, list) or len(d_rows) < 35:
         return None, None
 
-    df_daily = pd.DataFrame(
-        [
-            {
-                "ts": str(row[0])[:10],
-                "open": float(row[1]),
-                "close": float(row[2]),
-                "high": float(row[3]),
-                "low": float(row[4]),
-                "volume": float(row[5]),
-            }
-            for row in d_rows
-            if len(row) >= 6
-        ]
-    ).dropna().reset_index(drop=True)
+    daily_parsed = []
+    for row in d_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            o_val, c_val, h_val, l_val, v_val = (
+                float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            )
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_val, c_val, h_val, l_val)):
+            continue
+        if not math.isfinite(v_val) or v_val < 0:
+            v_val = 0.0
+        daily_parsed.append(
+            {"ts": str(row[0])[:10], "open": o_val, "close": c_val, "high": h_val, "low": l_val, "volume": v_val}
+        )
+    if len(daily_parsed) < 35:
+        return None, None
+    df_daily = pd.DataFrame(daily_parsed).dropna().reset_index(drop=True)
 
     # 2) 60 分钟 K 线（字段顺序：[YYYYMMDDHHMM, 开盘, 收盘, 最高, 最低, 成交量]）
     m_rows = []
@@ -237,30 +269,38 @@ def _fetch_a_share_tencent(code: str) -> Tuple[Optional[pd.DataFrame], Optional[
             r_m = _requests.get(m_url, headers=A_SHARE_HTTP_HEADERS, timeout=12)
             r_m.raise_for_status()
             j_m = r_m.json()
-            node_m = (j_m.get("data") or {}).get(sym) or {}
-            m_rows = node_m.get("m60") or []
-            if len(m_rows) >= 35:
+            data_m = j_m.get("data") if isinstance(j_m, dict) else None
+            node_m = data_m.get(sym) if isinstance(data_m, dict) else None
+            if isinstance(node_m, dict):
+                m_rows = node_m.get("m60") or []
+            if isinstance(m_rows, list) and len(m_rows) >= 35:
                 break
         except Exception:
             continue
 
-    if len(m_rows) < 35:
+    if not isinstance(m_rows, list) or len(m_rows) < 35:
         return None, None
 
-    raw_m = pd.DataFrame(
-        [
-            {
-                "ts_str": str(row[0]),
-                "open": float(row[1]),
-                "close": float(row[2]),
-                "high": float(row[3]),
-                "low": float(row[4]),
-                "volume": float(row[5]),
-            }
-            for row in m_rows
-            if len(row) >= 6
-        ]
-    )
+    m_parsed = []
+    for row in m_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            o_val, c_val, h_val, l_val, v_val = (
+                float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            )
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_val, c_val, h_val, l_val)):
+            continue
+        if not math.isfinite(v_val) or v_val < 0:
+            v_val = 0.0
+        m_parsed.append(
+            {"ts_str": str(row[0]), "open": o_val, "close": c_val, "high": h_val, "low": l_val, "volume": v_val}
+        )
+    if len(m_parsed) < 35:
+        return None, None
+    raw_m = pd.DataFrame(m_parsed)
     raw_m["ts"] = _parse_a_share_ts_ms(raw_m["ts_str"])
     df_60m = raw_m[["ts", "ts_str", "open", "high", "low", "close", "volume"]].tail(120).dropna().reset_index(drop=True)
     if len(df_daily) < 35 or len(df_60m) < 35:
@@ -285,33 +325,51 @@ def _fetch_a_share_sina(code: str) -> Tuple[Optional[pd.DataFrame], Optional[pd.
     if not isinstance(m_json, list) or len(m_json) < 35:
         return None, None
 
-    df_daily = pd.DataFrame(
-        [
-            {
-                "ts": str(item["day"])[:10],
-                "open": float(item["open"]),
-                "high": float(item["high"]),
-                "low": float(item["low"]),
-                "close": float(item["close"]),
-                "volume": float(item["volume"]),
-            }
-            for item in d_json
-        ]
-    ).dropna().reset_index(drop=True)
+    daily_parsed = []
+    for item in d_json:
+        if not isinstance(item, dict):
+            continue
+        try:
+            o_val, h_val, l_val, c_val, v_val = (
+                float(item["open"]), float(item["high"]), float(item["low"]),
+                float(item["close"]), float(item["volume"]),
+            )
+            day_str = str(item["day"])[:10]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_val, h_val, l_val, c_val)):
+            continue
+        if not math.isfinite(v_val) or v_val < 0:
+            v_val = 0.0
+        daily_parsed.append(
+            {"ts": day_str, "open": o_val, "high": h_val, "low": l_val, "close": c_val, "volume": v_val}
+        )
+    if len(daily_parsed) < 35:
+        return None, None
+    df_daily = pd.DataFrame(daily_parsed).dropna().reset_index(drop=True)
 
-    raw_m = pd.DataFrame(
-        [
-            {
-                "ts_str": str(item["day"]),
-                "open": float(item["open"]),
-                "high": float(item["high"]),
-                "low": float(item["low"]),
-                "close": float(item["close"]),
-                "volume": float(item["volume"]),
-            }
-            for item in m_json
-        ]
-    )
+    m_parsed = []
+    for item in m_json:
+        if not isinstance(item, dict):
+            continue
+        try:
+            o_val, h_val, l_val, c_val, v_val = (
+                float(item["open"]), float(item["high"]), float(item["low"]),
+                float(item["close"]), float(item["volume"]),
+            )
+            day_str = str(item["day"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_val, h_val, l_val, c_val)):
+            continue
+        if not math.isfinite(v_val) or v_val < 0:
+            v_val = 0.0
+        m_parsed.append(
+            {"ts_str": day_str, "open": o_val, "high": h_val, "low": l_val, "close": c_val, "volume": v_val}
+        )
+    if len(m_parsed) < 35:
+        return None, None
+    raw_m = pd.DataFrame(m_parsed)
     raw_m["ts"] = _parse_a_share_ts_ms(raw_m["ts_str"])
     df_60m = raw_m[["ts", "ts_str", "open", "high", "low", "close", "volume"]].tail(120).dropna().reset_index(drop=True)
     if len(df_daily) < 35 or len(df_60m) < 35:
@@ -340,18 +398,36 @@ def _fetch_a_share_eastmoney(code: str, asset_type: str) -> Tuple[Optional[pd.Da
 
     df_daily = pd.DataFrame({
         "ts": d_raw["日期"].astype(str).str[:10],
-        "open": pd.to_numeric(d_raw["开盘"]), "high": pd.to_numeric(d_raw["最高"]),
-        "low": pd.to_numeric(d_raw["最低"]), "close": pd.to_numeric(d_raw["收盘"]),
-        "volume": pd.to_numeric(d_raw["成交量"]),
-    }).dropna().reset_index(drop=True)
+        "open": pd.to_numeric(d_raw["开盘"], errors="coerce"),
+        "high": pd.to_numeric(d_raw["最高"], errors="coerce"),
+        "low": pd.to_numeric(d_raw["最低"], errors="coerce"),
+        "close": pd.to_numeric(d_raw["收盘"], errors="coerce"),
+        "volume": pd.to_numeric(d_raw["成交量"], errors="coerce").fillna(0.0),
+    }).dropna()
+    df_daily = df_daily[
+        np.isfinite(df_daily["open"]) & np.isfinite(df_daily["high"])
+        & np.isfinite(df_daily["low"]) & np.isfinite(df_daily["close"])
+        & (df_daily["open"] > 0) & (df_daily["high"] > 0)
+        & (df_daily["low"] > 0) & (df_daily["close"] > 0)
+    ].reset_index(drop=True)
+    df_daily["volume"] = df_daily["volume"].where(np.isfinite(df_daily["volume"]) & (df_daily["volume"] >= 0), 0.0)
 
     df_60m = pd.DataFrame({
         "ts": _parse_a_share_ts_ms(m_raw["时间"]),
         "ts_str": m_raw["时间"].astype(str),
-        "open": pd.to_numeric(m_raw["开盘"]), "high": pd.to_numeric(m_raw["最高"]),
-        "low": pd.to_numeric(m_raw["最低"]), "close": pd.to_numeric(m_raw["收盘"]),
-        "volume": pd.to_numeric(m_raw["成交量"]),
-    }).tail(120).dropna().reset_index(drop=True)
+        "open": pd.to_numeric(m_raw["开盘"], errors="coerce"),
+        "high": pd.to_numeric(m_raw["最高"], errors="coerce"),
+        "low": pd.to_numeric(m_raw["最低"], errors="coerce"),
+        "close": pd.to_numeric(m_raw["收盘"], errors="coerce"),
+        "volume": pd.to_numeric(m_raw["成交量"], errors="coerce").fillna(0.0),
+    }).tail(120).dropna()
+    df_60m = df_60m[
+        np.isfinite(df_60m["open"]) & np.isfinite(df_60m["high"])
+        & np.isfinite(df_60m["low"]) & np.isfinite(df_60m["close"])
+        & (df_60m["open"] > 0) & (df_60m["high"] > 0)
+        & (df_60m["low"] > 0) & (df_60m["close"] > 0)
+    ].reset_index(drop=True)
+    df_60m["volume"] = df_60m["volume"].where(np.isfinite(df_60m["volume"]) & (df_60m["volume"] >= 0), 0.0)
 
     if len(df_daily) < 35 or len(df_60m) < 35:
         return None, None
@@ -551,14 +627,21 @@ def fetch_a_share_klines(code: str, asset_type: str) -> Tuple[Optional[pd.DataFr
         print(f"[A-Share Kline Warning] {code} 三源均失败: {' | '.join(errors)}")
         return None, None
 
-    # 停牌/过期校验（法定节假日已由 CN_HOLIDAYS 拦截，此处允许盘中接口未含当日未收盘日线的情况，最多容忍 5 个自然日）
+    # 停牌/过期校验：按 A 股真实交易日计数（扣除周末与法定长假），防止春节/国庆/五一首日盘中误判停牌
     latest_date = str(df_daily["ts"].iloc[-1])[:10]
+    now_dt = resolve("now_bj", now_bj)()
     try:
-        gap_days = (resolve("now_bj", now_bj)().date() - datetime.strptime(latest_date, "%Y-%m-%d").date()).days
+        latest_dt = datetime.strptime(latest_date, "%Y-%m-%d").replace(tzinfo=BJ_TZ)
+        gap_td = resolve("count_trading_days", count_trading_days)(latest_dt, now_dt, market="a_share")
+        gap_days = (now_dt.date() - latest_dt.date()).days
     except Exception:
+        gap_td = 0
         gap_days = 0
-    if os.environ.get("FORCE_ASHARE", "false").lower() != "true" and gap_days > 5:
-        print(f"[A-Share Stale/Halted Skip] {code} 最新日线为 {latest_date}（距今 {gap_days} 天），疑似停牌，跳过")
+    if os.environ.get("FORCE_ASHARE", "false").lower() != "true" and gap_td > 3:
+        print(
+            f"[A-Share Stale/Halted Skip] {code} 最新日线为 {latest_date}"
+            f"（距今 {gap_td} 个交易日 / {gap_days} 天），疑似停牌，跳过"
+        )
         return None, None
 
     return df_daily, df_60m
@@ -577,24 +660,45 @@ def _fetch_yahoo_daily_fallback(ticker: str, days: int = 160) -> Optional[pd.Dat
         )
         if r.status_code != 200:
             return None
-        res = (r.json().get("chart") or {}).get("result") or []
-        if not res:
+        body = r.json()
+        if not isinstance(body, dict):
+            return None
+        res = (body.get("chart") or {}).get("result") or []
+        if not res or not isinstance(res[0], dict):
             return None
         ts_list = res[0].get("timestamp") or []
-        q = ((res[0].get("indicators") or {}).get("quote") or [{}])[0]
+        quotes = (res[0].get("indicators") or {}).get("quote") or []
+        q = quotes[0] if quotes and isinstance(quotes[0], dict) else {}
+        closes = q.get("close") if isinstance(q.get("close"), list) else []
+        opens = q.get("open") if isinstance(q.get("open"), list) else []
+        highs = q.get("high") if isinstance(q.get("high"), list) else []
+        lows = q.get("low") if isinstance(q.get("low"), list) else []
+        vols = q.get("volume") if isinstance(q.get("volume"), list) else []
         rows = []
         for i, t in enumerate(ts_list):
-            c = (q.get("close") or [None])[i]
-            o = (q.get("open") or [None])[i]
-            h = (q.get("high") or [None])[i]
-            l = (q.get("low") or [None])[i]
-            v = (q.get("volume") or [0])[i]
+            if t is None:
+                continue
+            c = closes[i] if i < len(closes) else None
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            v = vols[i] if i < len(vols) else 0.0
             if c is None or o is None or h is None or l is None:
                 continue
+            try:
+                ts_ms = int(t) * 1000
+                o_val, h_val, l_val, c_val = float(o), float(h), float(l), float(c)
+                v_val = float(v) if v is not None else 0.0
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(x) and x > 0 for x in (o_val, h_val, l_val, c_val)):
+                continue
+            if not math.isfinite(v_val) or v_val < 0:
+                v_val = 0.0
             rows.append({
-                "ts": int(t) * 1000,
-                "open": float(o), "high": float(h), "low": float(l),
-                "close": float(c), "volume": float(v or 0.0), "confirm": 1,
+                "ts": ts_ms,
+                "open": o_val, "high": h_val, "low": l_val,
+                "close": c_val, "volume": v_val, "confirm": 1,
             })
         if len(rows) < 65:
             return None
@@ -612,15 +716,19 @@ def _fetch_us_daily_for_rotation(inst_id: str, ticker: str) -> Tuple[Optional[pd
     df_okx = resolve("fetch_okx_candles", fetch_okx_candles)(inst_id, bar="1Dutc", limit=100)
     live_px = None
     if df_okx is not None and len(df_okx) >= 2:
-        live_px = float(df_okx.iloc[-1]["close"])
+        cand_px = float(df_okx.iloc[-1]["close"])
+        if math.isfinite(cand_px) and cand_px > 0:
+            live_px = cand_px
         df_closed, _ = resolve("split_confirmed_and_live", split_confirmed_and_live)(df_okx)
-        if len(df_closed) >= 65:
+        if len(df_closed) >= 65 and live_px is not None:
             return df_closed, live_px
 
     df_yf = resolve("_fetch_yahoo_daily_fallback", _fetch_yahoo_daily_fallback)(ticker)
     if df_yf is not None and len(df_yf) >= 65:
         if live_px is None:
-            live_px = float(df_yf.iloc[-1]["close"])
+            yf_px = float(df_yf.iloc[-1]["close"])
+            if math.isfinite(yf_px) and yf_px > 0:
+                live_px = yf_px
         return df_yf.iloc[:-1].reset_index(drop=True), live_px
     return None, live_px
 
@@ -635,4 +743,6 @@ def _fetch_a_share_daily_for_rotation(code: str, asset_type: str) -> Tuple[Optio
         return None, None
     d_closed, daily_live = resolve("split_confirmed_and_live", split_confirmed_and_live)(df_daily)
     live_px = float(df_60m.iloc[-1]["close"]) if (df_60m is not None and len(df_60m) > 0) else float(daily_live)
+    if not (math.isfinite(live_px) and live_px > 0):
+        return d_closed, None
     return d_closed, live_px
