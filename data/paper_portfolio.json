@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-25T09:56:03.298019+08:00",
+  "updated_at": "2026-12-25T10:01:37.600369+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 1775.26,
@@ -15,8 +15,8 @@
         "entry_time": "2026-12-23T09:36:01.015712+08:00",
         "last_checked_ts": 1798092000000,
         "entry_price": 94.57,
-        "last_price": 94.99,
-        "extreme_price": 94.99,
+        "last_price": 95.0,
+        "extreme_price": 95.0,
         "init_stop": 93.39183123585654,
         "trail_stop": 93.39183123585654,
         "init_risk": 1.1781687641434502,
@@ -26,7 +26,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 466.32,
+        "unrealized_pnl": 477.42,
         "entry_rr": 1.72,
         "adverse_price": 94.09
       },
@@ -39,7 +39,7 @@
         "entry_time": "2026-12-23T09:36:03.956939+08:00",
         "last_checked_ts": 1798092000000,
         "entry_price": 51.62,
-        "last_price": 51.66,
+        "last_price": 51.81,
         "extreme_price": 52.09,
         "init_stop": 50.90691045742488,
         "trail_stop": 50.90691045742488,
@@ -50,7 +50,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 81.36,
+        "unrealized_pnl": 386.48,
         "entry_rr": 2.0,
         "adverse_price": 51.12
       },
@@ -92,9 +92,9 @@
         "side": "long",
         "entry_tag": "买点A-顺势回踩",
         "entry_time": "2026-12-25T00:01:15.749710+08:00",
-        "last_checked_ts": 1798156800000,
+        "last_checked_ts": 1798160400000,
         "entry_price": 102.06,
-        "last_price": 102.19,
+        "last_price": 102.3,
         "extreme_price": 102.6,
         "adverse_price": 100.5,
         "init_stop": 100.22292,
@@ -106,7 +106,7 @@
         "notional": 3972.64,
         "margin_used": 1324.21,
         "leverage": 3.0,
-        "unrealized_pnl": 5.06,
+        "unrealized_pnl": 9.34,
         "entry_rr": 1.71
       }
     }
