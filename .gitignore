@@ -1,0 +1,7 @@
+# Local backtest candle cache (never commit raw cached CSVs)
+cache_crypto_daily/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
