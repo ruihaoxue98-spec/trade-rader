@@ -500,7 +500,10 @@ class TestV5Monitor(unittest.TestCase):
         def _spy_manage(portfolio, acc_key, sym, df_ltf, cfg, closed_set):
             managed_a.append((acc_key, sym))
 
+        v5_a_cfg = copy.deepcopy(self.cfg)
+        v5_a_cfg["strategy"]["a_share_strategy_mode"] = "intraday_60m"
         with (
+            mock.patch.object(monitor, "load_config", return_value=v5_a_cfg),
             mock.patch.object(monitor, "init_or_load_portfolio", return_value=pf),
             mock.patch.object(monitor, "discover_okx_targets", return_value=([], [])),
             mock.patch.object(monitor, "get_macro_bull_flags", return_value=(False, False)),

@@ -138,7 +138,16 @@ def load_trades(trades_csv_path: Path) -> List[Dict[str, Any]]:
             entry_tag_raw = str(raw.get("entry_tag") or "").strip()
             exit_cat = str(raw.get("exit_category") or "").strip()
             if not exit_cat:
-                if "动量轮动" in entry_tag_raw or "SPY跌破EMA60" in exit_reason or "双周动量排名" in exit_reason:
+                if (
+                    "动量轮动" in entry_tag_raw
+                    or "双周轮动" in entry_tag_raw
+                    or "月度轮动" in entry_tag_raw
+                    or "SPY跌破EMA60" in exit_reason
+                    or "510300跌破EMA" in exit_reason
+                    or "双周动量排名" in exit_reason
+                    or "双周轮动跌出" in exit_reason
+                    or "月度轮动跌出" in exit_reason
+                ):
                     exit_cat = "动量轮动换仓"
                 else:
                     exit_cat = exit_reason.split("(")[0].strip()
@@ -523,7 +532,27 @@ def _collect_open_positions(portfolio: Dict[str, Any]) -> List[Dict[str, Any]]:
             weight_pct = (margin / equity * 100.0) if equity > 0 else 0.0
             source_tag = str(pos.get("source_tag") or "")
             entry_tag = str(pos.get("entry_tag") or "")
-            is_rotation = (source_tag == "US-D4-MomRot") or ("动量轮动" in entry_tag)
+            sector = str(pos.get("sector") or "")
+            if source_tag == "A-Core-ETF-Rot" or "核心ETF双周轮动" in entry_tag:
+                is_rotation = True
+                rotation_type = "a_core_etf"
+                rotation_badge = "核心ETF双周轮动"
+                rotation_rule = "双周轮动(510300>EMA60)"
+            elif source_tag == "A-Sat-Stock-Rot" or "卫星龙头月度轮动" in entry_tag:
+                is_rotation = True
+                rotation_type = "a_sat_stock"
+                rotation_badge = "卫星龙头月度轮动"
+                rotation_rule = "月度轮动(510300>EMA60)"
+            elif source_tag == "US-D4-MomRot" or "动量轮动" in entry_tag:
+                is_rotation = True
+                rotation_type = "us_mom_rot"
+                rotation_badge = "双周轮动"
+                rotation_rule = "双周轮动(SPY>EMA60)"
+            else:
+                is_rotation = False
+                rotation_type = ""
+                rotation_badge = ""
+                rotation_rule = ""
             items.append(
                 {
                     "account": acc_key,
@@ -531,10 +560,15 @@ def _collect_open_positions(portfolio: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "market_label": MARKET_LABELS.get(mkt, mkt),
                     "symbol": sym,
                     "name": name,
+                    "sector": sector,
                     "side": str(pos.get("side") or "long"),
                     "entry_tag": entry_tag,
                     "source_tag": source_tag,
                     "is_rotation": is_rotation,
+                    "rotation_type": rotation_type,
+                    "rotation_badge": rotation_badge,
+                    "rotation_rule": rotation_rule,
+                    "pending_rot_exit": str(pos.get("pending_rot_exit") or ""),
                     "entry_time": str(pos.get("entry_time") or "")[:16].replace("T", " "),
                     "entry_price": entry_p,
                     "last_price": last_p,
@@ -906,10 +940,14 @@ def build_dashboard_payload(
 
     updated_dt = _parse_dt(portfolio.get("updated_at")) or _now_bj()
     us_rot_last_rebal = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
+    a_rot_etf_last_rebal = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
+    a_rot_stock_last_rebal = str(portfolio.get("a_rot_stock_last_rebalance_date") or "").strip()
     return {
         "updated_at": updated_dt.strftime("%Y-%m-%d %H:%M:%S CST"),
         "created_at": str(portfolio.get("created_at") or ""),
         "us_rot_last_rebalance_date": us_rot_last_rebal,
+        "a_rot_etf_last_rebalance_date": a_rot_etf_last_rebal,
+        "a_rot_stock_last_rebalance_date": a_rot_stock_last_rebal,
         "overall": all_stats,
         "accounts": {"a_share": a_snap, "okx": o_snap},
         "positions": _collect_open_positions(portfolio),
@@ -929,9 +967,15 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     positions = payload["positions"]
     trades = payload["trades"]
     us_rot_date = payload.get("us_rot_last_rebalance_date") or "尚未调仓"
+    a_etf_date = payload.get("a_rot_etf_last_rebalance_date") or "尚未调仓"
+    a_stk_date = payload.get("a_rot_stock_last_rebalance_date") or "尚未调仓"
 
     lines: List[str] = [
-        f"> 最后同步：**{payload['updated_at']}** ｜ 美股双周动量轮动最近调仓：**`{us_rot_date}`** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)",
+        (
+            f"> 最后同步：**{payload['updated_at']}** ｜ 美股轮动调仓：**`{us_rot_date}`** ｜ "
+            f"A股双桶调仓：核心ETF **`{a_etf_date}`** / 卫星龙头 **`{a_stk_date}`** ｜ "
+            f"[打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)"
+        ),
         "",
         "## 账户总览",
         "",
@@ -971,9 +1015,12 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
             side_cn = "多" if p["side"] == "long" else "空"
             is_rot = bool(p.get("is_rotation"))
             if is_rot:
-                lev_txt = f"{int(round(p['leverage']))}x"
-                half_txt = "·轮动"
-                stop_cell = "双周轮动(SPY>EMA60)"
+                lev_txt = f"{int(round(p['leverage']))}x" if p["account"] == "okx" else ""
+                badge_short = p.get("rotation_badge") or "轮动"
+                half_txt = f"·{badge_short}"
+                stop_cell = p.get("rotation_rule") or "动量轮动(无短线止损)"
+                if p.get("pending_rot_exit"):
+                    stop_cell = f"{stop_cell} · 待T+1平仓"
             else:
                 lev_txt = f"{int(round(p['leverage']))}x" if p["account"] == "okx" and p["leverage"] > 1.0 else ""
                 half_txt = "·余半" if p["partial_tp_done"] else ""
