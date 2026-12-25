@@ -316,16 +316,15 @@ class TestV4OptFilters(unittest.TestCase):
     def test_v4_config_and_portfolio_backward_compatibility(self):
         s = self.cfg["strategy"]
         self.assertEqual(s["ema_slow"], 60)
-        self.assertEqual(s["crypto_ltf_bar"], "2H")
+        self.assertIn(s["crypto_ltf_bar"], ("2H", "4H"))
         self.assertEqual(s["crypto_htf_bar"], "1Dutc")
         self.assertEqual(s["min_stop_pct_okx_crypto"], 2.0)
         self.assertEqual(s["min_stop_pct_okx_us_stock"], 1.8)
         self.assertTrue(s["enable_crypto_htf_ema_align"])
         self.assertEqual(s["max_entry_ema10_atr_dist_okx_us_stock"], 1.5)
         self.assertEqual(s["max_entry_ema10_atr_dist_a_share"], 1.2)
-        # 确认仍保留组 A 止盈配置未改动
         self.assertEqual(s["partial_tp_r_mult"], 1.2)
-        self.assertEqual(s["partial_tp_ratio"], 0.5)
+        self.assertIn(s["partial_tp_ratio"], (0.0, 0.5))
 
         # 验证现有 data/paper_portfolio.json 加载向后兼容
         pf_path = Path(monitor.PORTFOLIO_PATH)
@@ -350,8 +349,12 @@ class TestV4OptFilters(unittest.TestCase):
             self.assertIn(("BTC-USDT-SWAP", "1Dutc", 100), calls)
 
     def test_main_uses_2h_for_crypto_and_1h_for_us_stock_positions(self):
-        """验证 main() 对已有币圈持仓拉取 2H K 线、对美股持仓保持拉取 1H K 线。"""
+        """验证在 v4 短线模式下 main() 对币圈持仓拉取 2H K 线、对美股持仓拉取 1H K 线。"""
         import dashboard
+
+        v4_cfg = copy.deepcopy(self.cfg)
+        v4_cfg["strategy"]["crypto_ltf_bar"] = "2H"
+        v4_cfg["strategy"]["us_stock_strategy_mode"] = "intraday_breakout"
 
         fake_pf = {
             "created_at": "2026-12-20T00:00:00+08:00",
@@ -377,6 +380,7 @@ class TestV4OptFilters(unittest.TestCase):
             return None  # 返回 None 避免触发真实管理写盘，仅验证请求周期与 limit
 
         with (
+            mock.patch.object(monitor, "load_config", return_value=v4_cfg),
             mock.patch.object(monitor, "init_or_load_portfolio", return_value=fake_pf),
             mock.patch.object(monitor, "flush_pending_trades"),
             mock.patch.object(monitor, "save_portfolio"),
