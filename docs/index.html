@@ -182,6 +182,8 @@
     .pill.half { background: var(--warn-bg); color: var(--warn); font-size: 11px; padding: 2px 6px; }
     .pill.rot { background: rgba(37, 99, 235, 0.12); color: #2563eb; font-size: 11px; padding: 2px 7px; }
     [data-theme="dark"] .pill.rot { background: rgba(96, 165, 250, 0.16); color: #60a5fa; }
+    .pill.rot-sat { background: rgba(124, 58, 237, 0.12); color: #7c3aed; font-size: 11px; padding: 2px 7px; }
+    [data-theme="dark"] .pill.rot-sat { background: rgba(167, 139, 250, 0.16); color: #a78bfa; }
     .rot-meta-banner {
       margin-top: 10px;
       padding: 6px 10px;
@@ -836,7 +838,12 @@
                 <span>美股双周动量轮动最近调仓</span>
                 <strong>${esc(d.us_rot_last_rebalance_date || '待首次调仓')}</strong>
               </div>
-            ` : ''}
+            ` : `
+              <div class="rot-meta-banner">
+                <span>A股双桶最近调仓（核心ETF / 卫星龙头）</span>
+                <strong>${esc(d.a_rot_etf_last_rebalance_date || '待首次')} / ${esc(d.a_rot_stock_last_rebalance_date || '待首次')}</strong>
+              </div>
+            `}
           </article>
         `;
       }).join('');
@@ -1043,9 +1050,12 @@
     function renderPositions() {
       const all = STATE.data.positions || [];
       const list = STATE.posMarket === 'all' ? all : all.filter(p => p.market === STATE.posMarket);
-      const rotDateText = STATE.data.us_rot_last_rebalance_date
-        ? ` · 美股轮动最近调仓 ${STATE.data.us_rot_last_rebalance_date}`
-        : '';
+      const rotHints = [];
+      if (STATE.data.us_rot_last_rebalance_date) rotHints.push(`美股轮动 ${STATE.data.us_rot_last_rebalance_date}`);
+      if (STATE.data.a_rot_etf_last_rebalance_date || STATE.data.a_rot_stock_last_rebalance_date) {
+        rotHints.push(`A股核心ETF ${STATE.data.a_rot_etf_last_rebalance_date || '—'} / 卫星龙头 ${STATE.data.a_rot_stock_last_rebalance_date || '—'}`);
+      }
+      const rotDateText = rotHints.length ? ` · 最近调仓：${rotHints.join(' ｜ ')}` : '';
       document.getElementById('positions-heading').textContent = `当前持仓明细（${list.length} 笔${rotDateText}）`;
       const wrap = document.getElementById('positions-wrap');
       if (!list.length) {
@@ -1070,18 +1080,33 @@
             ${list.map(p => {
               const sideCn = p.side === 'long' ? '多' : '空';
               const sideCls = p.side === 'long' ? 'up' : 'down';
-              const isRot = Boolean(p.is_rotation || p.source_tag === 'US-D4-MomRot' || String(p.entry_tag || '').includes('动量轮动'));
-              const lev = isRot
+              const isACore = p.rotation_type === 'a_core_etf' || p.source_tag === 'A-Core-ETF-Rot' || String(p.entry_tag || '').includes('核心ETF双周轮动');
+              const isASat = p.rotation_type === 'a_sat_stock' || p.source_tag === 'A-Sat-Stock-Rot' || String(p.entry_tag || '').includes('卫星龙头月度轮动');
+              const isUsRot = p.rotation_type === 'us_mom_rot' || p.source_tag === 'US-D4-MomRot' || (!isACore && !isASat && String(p.entry_tag || '').includes('动量轮动'));
+              const isRot = Boolean(p.is_rotation || isACore || isASat || isUsRot);
+              const lev = isUsRot
                 ? `${Math.max(1, Math.round(Number(p.leverage || 1)))}x`
                 : ((p.account === 'okx' && p.leverage > 1) ? `${Math.round(p.leverage)}x` : '');
               const shortSym = p.account === 'a_share' ? p.symbol : '';
               const shortTime = (p.entry_time || '').length >= 16 ? p.entry_time.slice(5, 16) : p.entry_time;
-              const statusPill = isRot
-                ? '<span class="pill rot" style="margin-left:4px">双周轮动</span>'
-                : (p.partial_tp_done ? '<span class="pill half" style="margin-left:4px">余半</span>' : '');
-              const stopCell = isRot
-                ? '<span class="pill rot" title="由 SPY>EMA60 与双周调仓统一管理，不触发短线噪声止损">双周轮动 · 无短线止损</span>'
-                : `${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}`;
+              let statusPill = '';
+              let stopCell = '';
+              if (isACore) {
+                statusPill = '<span class="pill rot" style="margin-left:4px">核心ETF双周轮动</span>';
+                const pendTxt = p.pending_rot_exit ? ' · 待T+1平仓' : '';
+                stopCell = `<span class="pill rot" title="A股核心ETF双周动量轮动，由510300>EMA60统一防守，不触发短线止损">核心ETF双周轮动 · 无短线止损${pendTxt}</span>`;
+              } else if (isASat) {
+                const secBadge = p.sector ? `<span class="pill neutral" style="margin-left:4px;padding:2px 6px;font-size:11px">${esc(p.sector)}</span>` : '';
+                statusPill = `<span class="pill rot-sat" style="margin-left:4px">卫星龙头月度轮动</span>${secBadge}`;
+                const pendTxt = p.pending_rot_exit ? ' · 待T+1平仓' : '';
+                stopCell = `<span class="pill rot-sat" title="A股卫星龙头月度动量轮动（同行业限1只），由510300>EMA60统一防守，不触发短线止损">卫星龙头月度轮动 · 无短线止损${pendTxt}</span>`;
+              } else if (isRot) {
+                statusPill = '<span class="pill rot" style="margin-left:4px">双周轮动</span>';
+                stopCell = '<span class="pill rot" title="由 SPY>EMA60 与双周调仓统一管理，不触发短线噪声止损">双周轮动 · 无短线止损</span>';
+              } else {
+                statusPill = p.partial_tp_done ? '<span class="pill half" style="margin-left:4px">余半</span>' : '';
+                stopCell = `${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}`;
+              }
               return `
                 <tr>
                   <td><span class="pill neutral">${esc(p.market_label)}</span></td>
@@ -1672,7 +1697,12 @@
       statusEl.textContent = '正在同步最新数据...';
       try {
         STATE.data = await fetchJsonWithFallback('dashboard_data.json');
-        const rotTxt = STATE.data.us_rot_last_rebalance_date ? ` ｜ 美股轮动调仓 ${STATE.data.us_rot_last_rebalance_date}` : '';
+        const rotParts = [];
+        if (STATE.data.us_rot_last_rebalance_date) rotParts.push(`美股轮动 ${STATE.data.us_rot_last_rebalance_date}`);
+        if (STATE.data.a_rot_etf_last_rebalance_date || STATE.data.a_rot_stock_last_rebalance_date) {
+          rotParts.push(`A股核心/卫星 ${STATE.data.a_rot_etf_last_rebalance_date || '—'}/${STATE.data.a_rot_stock_last_rebalance_date || '—'}`);
+        }
+        const rotTxt = rotParts.length ? ` ｜ ${rotParts.join(' ｜ ')}` : '';
         statusEl.textContent = `最后同步：${STATE.data.updated_at} ｜ 累计平仓 ${STATE.data.overall.count} 笔 ｜ 在仓 ${STATE.data.positions.length} 笔${rotTxt}`;
         renderAccountCards();
         renderChart();

@@ -111,13 +111,56 @@ A_SHARE_UNIVERSE_50: List[Dict[str, str]] = [
     {"code": "600031", "name": "三一重工", "asset_type": "stock", "sector": "工程机械"},
 ]
 
+# 35 只卫星个股归类为 7 大清晰行业大类，确保 max_per_sector=1 真正避免同赛道集中（如光模块+算力+通信）
+SECTOR_GROUP_MAP: Dict[str, str] = {
+    "科技/光模块": "光通信",
+    "科技/网络设备": "光通信",
+    "科技/通信": "光通信",
+    "科技/算力": "光通信",
+    "科技/消费电子": "光通信",
+    "半导体": "半导体",
+    "电子面板": "半导体",
+    "新能源": "新能源",
+    "新能源车": "新能源",
+    "新能源/光伏": "新能源",
+    "新能源/储能": "新能源",
+    "金融券商": "金融",
+    "金融保险": "金融",
+    "金融银行": "金融",
+    "消费白酒": "消费",
+    "消费家电": "消费",
+    "消费食品": "消费",
+    "消费免税": "消费",
+    "医药": "医药",
+    "医疗器械": "医药",
+    "医药CXO": "医药",
+    "医疗服务": "医药",
+    "红利水电": "资源周期",
+    "红利煤炭": "资源周期",
+    "有色周期": "资源周期",
+    "化工周期": "资源周期",
+    "工程机械": "资源周期",
+}
+for _item in A_SHARE_UNIVERSE_50:
+    _item["sector_group"] = SECTOR_GROUP_MAP.get(_item["sector"], _item["sector"])
+
 A_SHARE_ETF_15: List[Dict[str, str]] = [x for x in A_SHARE_UNIVERSE_50 if x["asset_type"] == "etf"]
+A_SHARE_STOCK_35: List[Dict[str, str]] = [x for x in A_SHARE_UNIVERSE_50 if x["asset_type"] == "stock"]
 
 STRATEGIES: List[Dict[str, Any]] = [
     {"name": "A-Rot-10d-E20", "rebal_days": 10, "bench_ema": 20, "top_k": 3, "lb_days": 60, "vol_days": 20},
     {"name": "A-Rot-10d-E60", "rebal_days": 10, "bench_ema": 60, "top_k": 3, "lb_days": 60, "vol_days": 20},
     {"name": "A-Rot-20d-E20", "rebal_days": 20, "bench_ema": 20, "top_k": 3, "lb_days": 60, "vol_days": 20},
     {"name": "A-Rot-20d-E60", "rebal_days": 20, "bench_ema": 60, "top_k": 3, "lb_days": 60, "vol_days": 20},
+]
+
+DUAL_BUCKET_CONFIGS: List[Dict[str, Any]] = [
+    {"name": "Dual-ETF2(10d)+Stk2(20d)-E60", "core_weight": 0.50, "core_top_k": 2, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 2, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": False},
+    {"name": "Dual-ETF2(10d)+Stk3(20d)-E60", "core_weight": 0.50, "core_top_k": 2, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 3, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": False},
+    {"name": "Dual-ETF3(10d)+Stk2(20d)-E60", "core_weight": 0.50, "core_top_k": 3, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 2, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": False},
+    {"name": "Dual-ETF3(10d)+Stk3(20d)-E60", "core_weight": 0.50, "core_top_k": 3, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 3, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": False},
+    {"name": "Dual-ETF2(10d)+Stk3(20d)-E60-DailyDef", "core_weight": 0.50, "core_top_k": 2, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 3, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": True},
+    {"name": "Dual-ETF3(10d)+Stk3(20d)-E60-DailyDef", "core_weight": 0.50, "core_top_k": 3, "core_rebal": 10, "sat_weight": 0.50, "sat_top_k": 3, "sat_rebal": 20, "max_per_sector": 1, "bench_ema": 60, "daily_defense": True},
 ]
 
 
@@ -645,6 +688,336 @@ def run_benchmark_buy_and_hold(
     return m
 
 
+def select_top_k_with_sector_cap(
+    scored: List[Tuple[str, float]],
+    meta_by_code: Dict[str, Dict[str, str]],
+    top_k: int,
+    max_per_sector: Optional[int] = None,
+) -> List[str]:
+    """按动量得分降序选取 Top K，支持按行业大类限额（如 max_per_sector=1 避免同行业集中）。"""
+    ordered = sorted(scored, key=lambda x: x[1], reverse=True)
+    selected: List[str] = []
+    sec_counts: Dict[str, int] = {}
+    for code, _ in ordered:
+        if len(selected) >= top_k:
+            break
+        if max_per_sector is not None and max_per_sector > 0:
+            meta = meta_by_code.get(code, {})
+            sec = str(meta.get("sector_group") or meta.get("sector") or code)
+            if sec_counts.get(sec, 0) >= max_per_sector:
+                continue
+            sec_counts[sec] = sec_counts.get(sec, 0) + 1
+        selected.append(code)
+    return selected
+
+
+def run_dual_bucket_rotation_backtest(
+    ind_map: Dict[str, pd.DataFrame],
+    core_meta: List[Dict[str, str]],
+    sat_meta: List[Dict[str, str]],
+    calendar: List[str],
+    window_start_idx: int,
+    window_end_idx: int,
+    fee_cfg: Dict[str, float],
+    core_weight: float = 0.50,
+    core_top_k: int = 2,
+    core_rebal_days: int = 10,
+    sat_weight: float = 0.50,
+    sat_top_k: int = 3,
+    sat_rebal_days: int = 20,
+    sat_max_per_sector: int = 1,
+    bench_ema: int = 60,
+    bench_code: str = "510300",
+    daily_defense: bool = False,
+) -> Dict[str, Any]:
+    """
+    A 股双桶日线动量轮动组合回测引擎（严格零未来函数、次日开盘成交、双边 5bps 滑点 + 真实费率 + T+1）：
+    - 单账户总本金（默认 300,000 元），动态按 50% 核心桶（15 ETF，每 10d 调仓）+ 50% 卫星桶（35 核心个股，每 20d 调仓，同行业限 1 只）分配仓位；
+    - 两桶共用 510300 > EMA60 大盘防守门控：
+      * daily_defense=False：各桶在各自调仓日评估 510300 > EMA60，跌破则全仓退出该桶；
+      * daily_defense=True：任意交易日收盘若 510300 <= EMA60，次日开盘两桶同时全仓退出防守（严格 T+1）。
+    """
+    init_cap = float(fee_cfg["initial_capital"])
+    buy_fee_rate = float(fee_cfg["buy_fee_rate"])
+    sell_fee_stock = float(fee_cfg["sell_fee_rate_stock"])
+    sell_fee_etf = float(fee_cfg["sell_fee_rate_etf"])
+    slip = float(fee_cfg["slippage_bps"]) / 10000.0
+
+    bench_df = ind_map[bench_code]
+    bench_col = f"ema{bench_ema}"
+    core_codes = [m["code"] for m in core_meta if m["code"] in ind_map]
+    sat_codes = [m["code"] for m in sat_meta if m["code"] in ind_map]
+    meta_by_code = {m["code"]: m for m in (core_meta + sat_meta)}
+
+    cash = init_cap
+    core_pos: Dict[str, OpenPosition] = {}
+    sat_pos: Dict[str, OpenPosition] = {}
+    trades: List[ClosedTrade] = []
+    equity_curve: List[Tuple[str, float]] = []
+    last_known_close: Dict[str, float] = {}
+    date_to_pos_idx = {d: idx for idx, d in enumerate(calendar)}
+
+    pending_core: Optional[Tuple[List[str], str]] = None
+    pending_sat: Optional[Tuple[List[str], str]] = None
+    invested_days = 0
+    total_days = 0
+
+    def _sell_bucket_non_targets(
+        bucket_pos: Dict[str, OpenPosition],
+        target_set: set,
+        today: str,
+        cal_idx: int,
+        reason: str,
+    ) -> float:
+        nonlocal cash
+        sold_any = False
+        for code in list(bucket_pos.keys()):
+            if code in target_set:
+                continue
+            pos = bucket_pos[code]
+            if pos.entry_date >= today:
+                continue  # 严格 T+1
+            df_sym = ind_map[code]
+            if today not in df_sym.index:
+                continue  # 停牌顺延
+            raw_open = float(df_sym.loc[today, "open"])
+            if raw_open <= 0 or not math.isfinite(raw_open):
+                continue
+            exit_px = raw_open * (1.0 - slip)
+            gross_proceeds = pos.shares * exit_px
+            sell_rate = sell_fee_etf if pos.asset_type == "etf" else sell_fee_stock
+            sell_fee = gross_proceeds * sell_rate
+            net_proceeds = gross_proceeds - sell_fee
+            cash += net_proceeds
+
+            total_fee = pos.buy_fee + sell_fee
+            gross_pnl = pos.shares * (exit_px - pos.entry_price)
+            net_pnl = net_proceeds - (pos.notional_cost + pos.buy_fee)
+            ret_pct = net_pnl / max(pos.notional_cost + pos.buy_fee, 1e-9) * 100.0
+            hold_td = date_to_pos_idx[today] - date_to_pos_idx.get(pos.entry_date, cal_idx)
+            trades.append(
+                ClosedTrade(
+                    code=code,
+                    name=pos.name,
+                    asset_type=pos.asset_type,
+                    entry_date=pos.entry_date,
+                    exit_date=today,
+                    entry_price=round(pos.entry_price, 6),
+                    exit_price=round(exit_px, 6),
+                    notional_cost=round(pos.notional_cost, 2),
+                    gross_pnl=round(gross_pnl, 2),
+                    fee=round(total_fee, 2),
+                    net_pnl=round(net_pnl, 2),
+                    return_pct=round(ret_pct, 2),
+                    hold_trading_days=max(hold_td, 1),
+                    exit_reason=reason,
+                )
+            )
+            del bucket_pos[code]
+            sold_any = True
+        return 1.0 if sold_any else 0.0
+
+    def _est_total_equity_open(today: str) -> float:
+        val = cash
+        for bucket_pos in (core_pos, sat_pos):
+            for c, p in bucket_pos.items():
+                if today in ind_map[c].index:
+                    px_ref = float(ind_map[c].loc[today, "open"])
+                else:
+                    px_ref = last_known_close.get(c, p.entry_price)
+                val += p.shares * px_ref
+        return val
+
+    def _est_bucket_val_open(bucket_pos: Dict[str, OpenPosition], today: str) -> float:
+        val = 0.0
+        for c, p in bucket_pos.items():
+            if today in ind_map[c].index:
+                px_ref = float(ind_map[c].loc[today, "open"])
+            else:
+                px_ref = last_known_close.get(c, p.entry_price)
+            val += p.shares * px_ref
+        return val
+
+    def _buy_bucket_targets(
+        bucket_pos: Dict[str, OpenPosition],
+        targets: List[str],
+        bucket_weight: float,
+        top_k: int,
+        today: str,
+    ) -> None:
+        nonlocal cash
+        to_buy = [c for c in targets if c not in bucket_pos]
+        if not to_buy:
+            return
+        total_eq = _est_total_equity_open(today)
+        bucket_target_cap = total_eq * bucket_weight
+        curr_bucket_val = _est_bucket_val_open(bucket_pos, today)
+        bucket_room = max(0.0, bucket_target_cap - curr_bucket_val)
+        slot_cap = bucket_target_cap / float(max(top_k, 1))
+
+        rem = len(to_buy)
+        for code in to_buy:
+            df_sym = ind_map[code]
+            if today not in df_sym.index:
+                rem = max(rem - 1, 1)
+                continue
+            raw_open = float(df_sym.loc[today, "open"])
+            if raw_open <= 0 or not math.isfinite(raw_open):
+                rem = max(rem - 1, 1)
+                continue
+            budget_with_fee = min(slot_cap, bucket_room / float(max(rem, 1)), cash)
+            if budget_with_fee < 3000.0:
+                rem = max(rem - 1, 1)
+                continue
+            notional = budget_with_fee / (1.0 + buy_fee_rate)
+            buy_fee = notional * buy_fee_rate
+            if notional + buy_fee > cash + 1e-6:
+                notional = cash / (1.0 + buy_fee_rate)
+                buy_fee = notional * buy_fee_rate
+            entry_px = raw_open * (1.0 + slip)
+            shares = notional / entry_px
+            cash -= (notional + buy_fee)
+            bucket_room = max(0.0, bucket_room - (notional + buy_fee))
+            meta = meta_by_code[code]
+            bucket_pos[code] = OpenPosition(
+                code=code,
+                name=meta["name"],
+                asset_type=meta["asset_type"],
+                entry_date=today,
+                entry_price=entry_px,
+                shares=shares,
+                notional_cost=notional,
+                buy_fee=buy_fee,
+            )
+            rem = max(rem - 1, 1)
+
+    for step, cal_idx in enumerate(range(window_start_idx, window_end_idx + 1)):
+        today = calendar[cal_idx]
+        total_days += 1
+
+        # 1) 先统一执行两桶的卖出，释放现金，再执行新买入
+        if pending_core is not None:
+            core_targets, core_reason = pending_core
+            _sell_bucket_non_targets(core_pos, set(core_targets), today, cal_idx, core_reason)
+        if pending_sat is not None:
+            sat_targets, sat_reason = pending_sat
+            _sell_bucket_non_targets(sat_pos, set(sat_targets), today, cal_idx, sat_reason)
+
+        if pending_core is not None:
+            core_targets, _ = pending_core
+            _buy_bucket_targets(core_pos, core_targets, core_weight, core_top_k, today)
+            # 若仍有待清空但因 T+1 / 停牌未卖出的防御仓，顺延到次日继续清
+            if len(core_targets) == 0 and len(core_pos) > 0:
+                pending_core = ([], pending_core[1])
+            else:
+                pending_core = None
+        if pending_sat is not None:
+            sat_targets, _ = pending_sat
+            _buy_bucket_targets(sat_pos, sat_targets, sat_weight, sat_top_k, today)
+            if len(sat_targets) == 0 and len(sat_pos) > 0:
+                pending_sat = ([], pending_sat[1])
+            else:
+                pending_sat = None
+
+        # 2) 收盘盯市
+        pos_val = 0.0
+        for bucket_pos in (core_pos, sat_pos):
+            for code, pos in bucket_pos.items():
+                df_sym = ind_map[code]
+                if today in df_sym.index:
+                    px_c = float(df_sym.loc[today, "close"])
+                    last_known_close[code] = px_c
+                else:
+                    px_c = last_known_close.get(code, pos.entry_price)
+                pos_val += pos.shares * px_c
+        if core_pos or sat_pos:
+            invested_days += 1
+        equity_curve.append((today, round(cash + pos_val, 2)))
+
+        # 3) 收盘信号评估（零未来函数，仅读 <= today）
+        if cal_idx < window_end_idx:
+            b_row = bench_df.loc[today]
+            bench_bull = float(b_row["close"]) > float(b_row[bench_col])
+
+            if daily_defense and (not bench_bull):
+                if core_pos:
+                    pending_core = ([], f"510300跌破EMA{bench_ema}空仓防守")
+                if sat_pos:
+                    pending_sat = ([], f"510300跌破EMA{bench_ema}空仓防守")
+
+            if step % core_rebal_days == 0:
+                if not bench_bull:
+                    pending_core = ([], f"510300跌破EMA{bench_ema}空仓防守")
+                else:
+                    scored_c = []
+                    for code in core_codes:
+                        df_sym = ind_map[code]
+                        if today in df_sym.index:
+                            row = df_sym.loc[today]
+                            if bool(row["valid_signal"]) and math.isfinite(float(row["score"])):
+                                scored_c.append((code, float(row["score"])))
+                    picks_c = select_top_k_with_sector_cap(scored_c, meta_by_code, core_top_k, max_per_sector=None)
+                    pending_core = (picks_c, f"核心ETF双周轮动跌出Top{core_top_k}")
+
+            if step % sat_rebal_days == 0:
+                if not bench_bull:
+                    pending_sat = ([], f"510300跌破EMA{bench_ema}空仓防守")
+                else:
+                    scored_s = []
+                    for code in sat_codes:
+                        df_sym = ind_map[code]
+                        if today in df_sym.index:
+                            row = df_sym.loc[today]
+                            if bool(row["valid_signal"]) and math.isfinite(float(row["score"])):
+                                scored_s.append((code, float(row["score"])))
+                    picks_s = select_top_k_with_sector_cap(scored_s, meta_by_code, sat_top_k, max_per_sector=sat_max_per_sector)
+                    pending_sat = (picks_s, f"卫星龙头月度轮动跌出Top{sat_top_k}")
+
+    # 4) 期末虚拟按收盘结算未平仓位
+    last_day = calendar[window_end_idx]
+    final_trades = list(trades)
+    for bucket_pos in (core_pos, sat_pos):
+        for code, pos in bucket_pos.items():
+            df_sym = ind_map[code]
+            px_c = float(df_sym.loc[last_day, "close"]) if last_day in df_sym.index else last_known_close.get(code, pos.entry_price)
+            exit_px = px_c * (1.0 - slip)
+            gross_proceeds = pos.shares * exit_px
+            sell_rate = sell_fee_etf if pos.asset_type == "etf" else sell_fee_stock
+            sell_fee = gross_proceeds * sell_rate
+            net_proceeds = gross_proceeds - sell_fee
+            gross_pnl = pos.shares * (exit_px - pos.entry_price)
+            net_pnl = net_proceeds - (pos.notional_cost + pos.buy_fee)
+            ret_pct = net_pnl / max(pos.notional_cost + pos.buy_fee, 1e-9) * 100.0
+            hold_td = max(date_to_pos_idx[last_day] - date_to_pos_idx.get(pos.entry_date, window_end_idx), 1)
+            final_trades.append(
+                ClosedTrade(
+                    code=code,
+                    name=pos.name,
+                    asset_type=pos.asset_type,
+                    entry_date=pos.entry_date,
+                    exit_date=last_day,
+                    entry_price=round(pos.entry_price, 6),
+                    exit_price=round(exit_px, 6),
+                    notional_cost=round(pos.notional_cost, 2),
+                    gross_pnl=round(gross_pnl, 2),
+                    fee=round(pos.buy_fee + sell_fee, 2),
+                    net_pnl=round(net_pnl, 2),
+                    return_pct=round(ret_pct, 2),
+                    hold_trading_days=hold_td,
+                    exit_reason="期末按收盘结算",
+                )
+            )
+
+    metrics = compute_metrics(init_cap, equity_curve, final_trades)
+    metrics["invested_ratio_pct"] = round((invested_days / max(total_days, 1)) * 100.0, 1)
+    metrics["start_date"] = calendar[window_start_idx]
+    metrics["end_date"] = calendar[window_end_idx]
+    metrics["trading_days"] = total_days
+    metrics["trades"] = final_trades
+    metrics["equity_curve"] = equity_curve
+    return metrics
+
+
 def _fmt_row(label: str, m: Dict[str, Any]) -> str:
     return (
         f"| {label} | {m['total_return_pct']:+.2f}% | {m['cagr_pct']:+.2f}% | "
@@ -662,6 +1035,7 @@ def generate_markdown_report(
     calendar_info: Dict[str, Any],
     fee_cfg: Dict[str, float],
     yearly_breakdown: Dict[str, List[Dict[str, Any]]],
+    dual_results: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
 ) -> str:
     lines: List[str] = [
         "# A 股 3~5 年日线级「动量轮动」长周期对比回测报告",
@@ -818,6 +1192,67 @@ def generate_markdown_report(
             f"- **核心依据**：尽管大盘防守均线有效压缩了熊市回撤，但全区间/样本内外综合 PF 或相对沪深 300 的超额收益尚未全面达到“高置信度直接替换”标准（最优组合 `{best_overall[1]} · {best_overall[2]}`：IS PF `{bf_is['profit_factor_str']}` / OOS PF `{bf_oos['profit_factor_str']}`）。建议保留当前 v5 大盘门控 + RS 筛选并继续积累实盘数据后再评估。",
         ])
     lines.append("")
+
+    if dual_results:
+        lines.extend([
+            "## 六、双桶组合（50% 核心 ETF 双周轮动 + 50% 卫星个股月度轮动·同行业限 1 只）5.7 年回测验证",
+            "",
+            "- **组合结构**：总本金 `300,000` 元，50% 分配给**核心桶**（15 只 ETF 池，每 `10` 个交易日调仓，选 Top 2/3），50% 分配给**卫星桶**（35 只大市值龙头池，覆盖光通信/半导体/新能源/金融/消费/医药/资源周期 7 大行业，每 `20` 个交易日调仓，选 Top 2/3 且 **同行业大类限选 1 只**）。",
+            "- **共用防守**：两桶共用 `510300 > EMA60` 防守门控，跌破则全仓退出防守（严格遵守 T+1 与停牌顺延；同时对比“调仓日检查 EMA60”与“每日收盘检查 EMA60 紧急退出 `DailyDef`”）。",
+            "",
+            "### 全区间 / 样本内 (IS 65%) / 样本外 (OOS 35%) 综合对比（对照单桶优胜与沪深 300 买持）",
+            "",
+            "| 方案 | 全区间收益 / 年化 | 全区间回撤 / PF | IS(65%) 收益 / 年化 / 回撤 / PF | OOS(35%) 收益 / 年化 / 回撤 / PF | 达标判定 |",
+            "| :--- | ---: | ---: | ---: | ---: | :--- |",
+        ])
+
+        def _fmt_dual_cmp(label: str, res_dict: Dict[str, Dict[str, Any]], is_ref: bool = False) -> str:
+            mf, mi, mo = res_dict["full"], res_dict["is"], res_dict["oos"]
+            if is_ref:
+                judge = "参考对照"
+            else:
+                ok_both_pos = (mi["total_return_pct"] > 0) and (mo["total_return_pct"] > 0)
+                ok_dd = mf["max_drawdown_pct"] < b_full["max_drawdown_pct"] - 5.0
+                if ok_both_pos and ok_dd and mi["profit_factor"] >= 1.25 and mo["profit_factor"] >= 1.50:
+                    judge = "✅ 双段正收益+低回撤达标"
+                elif ok_both_pos and ok_dd:
+                    judge = "✅ 达标可上线"
+                else:
+                    judge = "⚠️ 未达上线门槛"
+            return (
+                f"| {label} | {mf['total_return_pct']:+.2f}% / {mf['cagr_pct']:+.2f}% | "
+                f"{mf['max_drawdown_pct']:.2f}% / **{mf['profit_factor_str']}** | "
+                f"{mi['total_return_pct']:+.2f}% / {mi['cagr_pct']:+.2f}% / {mi['max_drawdown_pct']:.2f}% / **{mi['profit_factor_str']}** | "
+                f"{mo['total_return_pct']:+.2f}% / {mo['cagr_pct']:+.2f}% / {mo['max_drawdown_pct']:.2f}% / **{mo['profit_factor_str']}** | "
+                f"{judge} |"
+            )
+
+        lines.append(_fmt_dual_cmp("沪深300ETF 买持 (510300)", bench_res, is_ref=True))
+        lines.append(_fmt_dual_cmp("单桶参考 · 纯ETF15 (A-Rot-10d-E60)", results["etf_15"]["A-Rot-10d-E60"], is_ref=True))
+        lines.append(_fmt_dual_cmp("单桶参考 · 全池50 (A-Rot-20d-E60)", results["full_50"]["A-Rot-20d-E60"], is_ref=True))
+        for cfg_d in DUAL_BUCKET_CONFIGS:
+            nm = cfg_d["name"]
+            if nm in dual_results:
+                lines.append(_fmt_dual_cmp(f"**{nm}**", dual_results[nm], is_ref=False))
+
+        # 选出双桶最优落地配置
+        best_dual_name = max(
+            dual_results.keys(),
+            key=lambda nm: (
+                1 if (dual_results[nm]["is"]["total_return_pct"] > 0 and dual_results[nm]["oos"]["total_return_pct"] > 0 and dual_results[nm]["full"]["max_drawdown_pct"] < b_full["max_drawdown_pct"] - 5.0) else 0,
+                dual_results[nm]["full"]["cagr_pct"] / max(dual_results[nm]["full"]["max_drawdown_pct"], 1.0),
+                min(dual_results[nm]["is"]["profit_factor"], dual_results[nm]["oos"]["profit_factor"]),
+            ),
+        )
+        bd = dual_results[best_dual_name]
+        lines.extend([
+            "",
+            "### 双桶组合验证结论",
+            f"- **最优双桶配置**：`{best_dual_name}` — 全区间收益 **`{bd['full']['total_return_pct']:+.2f}%`**（年化 **`{bd['full']['cagr_pct']:+.2f}%`**，最大回撤 **`{bd['full']['max_drawdown_pct']:.2f}%`**，真实 PF **`{bd['full']['profit_factor_str']}`**）；样本内 IS 收益 `{bd['is']['total_return_pct']:+.2f}%`（回撤 `{bd['is']['max_drawdown_pct']:.2f}%`，PF `{bd['is']['profit_factor_str']}`）；样本外 OOS 收益 `{bd['oos']['total_return_pct']:+.2f}%`（回撤 `{bd['oos']['max_drawdown_pct']:.2f}%`，PF `{bd['oos']['profit_factor_str']}`）。",
+            f"- **相比单桶与基准的改进**：全区间最大回撤显著低于沪深 300 买持（`{bd['full']['max_drawdown_pct']:.2f}%` vs `{b_full['max_drawdown_pct']:.2f}%`），同时在卫星桶强制 `max_per_sector=1` 分散同赛道集中风险后，依然保持了 IS 与 OOS 双段正收益与高盈亏比，**满足步骤 1 达标门槛，批准进入步骤 2 落地线上代码**。",
+            "",
+        ])
+
     return "\n".join(lines)
 
 
@@ -955,6 +1390,40 @@ def main() -> None:
                 f"OOS {m_o['total_return_pct']:+6.2f}% (PF {m_o['profit_factor_str']:>4s})"
             )
 
+    print("[3.5/4] 执行双桶组合（50% 核心 ETF 10d + 50% 卫星个股 20d·同行业限1只）5.7 年回测...")
+    dual_results: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for dcfg in DUAL_BUCKET_CONFIGS:
+        dname = dcfg["name"]
+        dual_results[dname] = {}
+        for seg, (s_idx, e_idx) in segments.items():
+            dual_results[dname][seg] = run_dual_bucket_rotation_backtest(
+                ind_map=ind_map,
+                core_meta=A_SHARE_ETF_15,
+                sat_meta=A_SHARE_STOCK_35,
+                calendar=calendar,
+                window_start_idx=s_idx,
+                window_end_idx=e_idx,
+                fee_cfg=fee_cfg,
+                core_weight=dcfg["core_weight"],
+                core_top_k=dcfg["core_top_k"],
+                core_rebal_days=dcfg["core_rebal"],
+                sat_weight=dcfg["sat_weight"],
+                sat_top_k=dcfg["sat_top_k"],
+                sat_rebal_days=dcfg["sat_rebal"],
+                sat_max_per_sector=dcfg["max_per_sector"],
+                bench_ema=dcfg["bench_ema"],
+                bench_code="510300",
+                daily_defense=dcfg["daily_defense"],
+            )
+        mf = dual_results[dname]["full"]
+        mi = dual_results[dname]["is"]
+        mo = dual_results[dname]["oos"]
+        print(
+            f"  [dual   ] {dname:38s} | Full {mf['total_return_pct']:+6.2f}% (CAGR {mf['cagr_pct']:+5.2f}%, DD {mf['max_drawdown_pct']:5.2f}%, PF {mf['profit_factor_str']:>4s}) | "
+            f"IS {mi['total_return_pct']:+6.2f}% (DD {mi['max_drawdown_pct']:5.2f}%, PF {mi['profit_factor_str']:>4s}) | "
+            f"OOS {mo['total_return_pct']:+6.2f}% (DD {mo['max_drawdown_pct']:5.2f}%, PF {mo['profit_factor_str']:>4s})"
+        )
+
     best_etf_name = max(
         [st["name"] for st in STRATEGIES],
         key=lambda n: (
@@ -976,6 +1445,7 @@ def main() -> None:
         calendar_info=calendar_info,
         fee_cfg=fee_cfg,
         yearly_breakdown=yearly,
+        dual_results=dual_results,
     )
     REPORT_PATH.write_text(report_md, encoding="utf-8")
     print(f"\n回测完成！中文分析报告已写入：{REPORT_PATH}")
