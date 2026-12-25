@@ -3,7 +3,7 @@
 > **跨市场量化交易雷达 & 全自动模拟盘系统（v6）**：覆盖 **A 股（双桶日线轮动）**、**OKX 美股永续（双周动量轮动）** 与 **OKX 加密永续（4H/1D 双向趋势）** 三个市场，集信号评估、严格税费/滑点/T+1 模拟记账、微信推送、静态交互看板（GitHub Pages）与长周期无未来函数研究回测于一体。
 
 <!-- DASHBOARD:START -->
-> 最后同步：**2026-12-25 21:50:43 CST** ｜ 美股轮动调仓：**`尚未调仓`** ｜ A股双桶调仓：核心ETF **`尚未调仓`** / 卫星龙头 **`尚未调仓`** ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
+> 最后同步：**2026-12-25 21:55:41 CST** ｜ 美股轮动调仓：**`尚未调仓`** ｜ A股双桶调仓：核心ETF **`尚未调仓`** / 卫星龙头 **`尚未调仓`** ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
 
 ## 账户总览
 
@@ -194,7 +194,7 @@ python monitor.py
 - **模拟盘运行与自动同步（[`.github/workflows/run.yml`](.github/workflows/run.yml)）**：
   - 支持通过 GitHub Actions `workflow_dispatch` 手动触发（提供 `force_ashare` 强制扫描 A 股、`weekly_report` 立即发送复盘周报、`test_push` 微信连通性测试 3 个输入开关），并配置 `concurrency: trade-radar-main` 避免并发推送冲突；
   - 每次运行 `python monitor.py` 后，自动调用 `dashboard.py` 刷新 `data/`、`README.md`（仅替换 `<!-- DASHBOARD:START -->
-> 最后同步：**2026-12-25 21:50:43 CST** ｜ 美股轮动调仓：**`尚未调仓`** ｜ A股双桶调仓：核心ETF **`尚未调仓`** / 卫星龙头 **`尚未调仓`** ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
+> 最后同步：**2026-12-25 21:55:41 CST** ｜ 美股轮动调仓：**`尚未调仓`** ｜ A股双桶调仓：核心ETF **`尚未调仓`** / 卫星龙头 **`尚未调仓`** ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
 
 ## 账户总览
 
