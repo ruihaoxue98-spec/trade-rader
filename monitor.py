@@ -216,6 +216,7 @@ def compute_indicators(df: pd.DataFrame, cfg: Dict[str, Any], same_slot_vol: boo
     out = df.copy()
     out["ema_fast"] = out["close"].ewm(span=s["ema_fast"], adjust=False).mean()
     out["ema_mid"] = out["close"].ewm(span=s["ema_mid"], adjust=False).mean()
+    out["ema_slow"] = out["close"].ewm(span=int(s.get("ema_slow", 60)), adjust=False).mean()
     base_vol_sma = out["volume"].rolling(s["vol_len"]).mean()
     if same_slot_vol and "ts" in out.columns and pd.api.types.is_numeric_dtype(out["ts"]):
         # A 股 60m 首小时(10:30)成交量天然显著高于午后，按同一交易时段分别求均量消除时段偏斜
@@ -380,6 +381,8 @@ def evaluate_entry_signal(
     cfg: Dict[str, Any],
     min_stop_pct: float = 0.0,
     same_slot_vol: bool = False,
+    max_ema10_atr_dist: Optional[float] = None,
+    require_htf_ema_align: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     信号形态用已收盘 K 线 iloc[-2] 确认（不重绘），
@@ -400,6 +403,12 @@ def evaluate_entry_signal(
     h_cur, h_prev = htf_closed.iloc[-1], htf_closed.iloc[-2]
     htf_bull = float(h_cur["close"]) > float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) > float(h_prev["ema_mid"])
     htf_bear = float(h_cur["close"]) < float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) < float(h_prev["ema_mid"])
+    if require_htf_ema_align:
+        h_e10 = float(h_cur["ema_fast"])
+        h_e20 = float(h_cur["ema_mid"])
+        h_e60 = float(h_cur["ema_slow"])
+        htf_bull = htf_bull and (h_e10 > h_e20 > h_e60)
+        htf_bear = htf_bear and (h_e10 < h_e20 < h_e60)
 
     cur, prev = ltf_closed.iloc[-1], ltf_closed.iloc[-2]
     sig_price = float(cur["close"])
@@ -436,6 +445,11 @@ def evaluate_entry_signal(
             and 55.0 <= rsi <= 72.0
         )
         if long_breakout or long_pullback:
+            # 防追高过滤：已收盘信号 K 线偏离 EMA10 超过阈值 ATR 倍数则放弃追高
+            if max_ema10_atr_dist is not None:
+                dist_ema10_atr = (sig_price - float(cur["ema_fast"])) / atr
+                if dist_ema10_atr > float(max_ema10_atr_dist):
+                    return None
             # 双向滑点校验：既不追高，也不在假突破反向暴跌时硬接飞刀
             if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
                 return None
@@ -483,6 +497,11 @@ def evaluate_entry_signal(
             and 28.0 <= rsi <= 45.0
         )
         if short_breakout or short_pullback:
+            # 对称防追空过滤：已收盘信号 K 线向下偏离 EMA10 超过阈值 ATR 倍数则放弃追空
+            if max_ema10_atr_dist is not None:
+                dist_ema10_atr = (float(cur["ema_fast"]) - sig_price) / atr
+                if dist_ema10_atr > float(max_ema10_atr_dist):
+                    return None
             # 双向滑点校验：既不追空，也不在假破位反向暴拉时硬扛空单
             if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
                 return None
@@ -561,7 +580,7 @@ def is_htf_above_ema(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Opti
 
 
 def get_macro_bull_flags(cfg: Dict[str, Any], us_targets: Optional[List[Tuple[str, str]]] = None) -> Tuple[bool, bool]:
-    """返回 (spy_block_short, btc_block_short)；大盘 4H 仍在 EMA20 上方或数据不可用时均暂停逆势做空（Fail-Safe）。"""
+    """返回 (spy_block_short, btc_block_short)；大盘大周期仍在 EMA20 上方或数据不可用时均暂停逆势做空（Fail-Safe）。"""
     if not cfg["strategy"].get("enable_macro_short_filter", True):
         return False, False
     spy_inst = "SPY-USDT-SWAP"
@@ -570,17 +589,18 @@ def get_macro_bull_flags(cfg: Dict[str, Any], us_targets: Optional[List[Tuple[st
             if extract_okx_base(inst_id) == "SPY":
                 spy_inst = inst_id
                 break
+    crypto_htf_bar = str(cfg["strategy"].get("crypto_htf_bar", "1Dutc"))
     spy_4h = fetch_okx_candles(spy_inst, bar="4H", limit=60)
-    btc_4h = fetch_okx_candles("BTC-USDT-SWAP", bar="4H", limit=60)
+    btc_htf = fetch_okx_candles("BTC-USDT-SWAP", bar=crypto_htf_bar, limit=100)
     spy_above = is_htf_above_ema(spy_4h, cfg)
-    btc_above = is_htf_above_ema(btc_4h, cfg)
+    btc_above = is_htf_above_ema(btc_htf, cfg)
     if spy_above is None:
         print(f"[大盘共振告警] 无法拉取 {spy_inst} 4H 数据，安全起见本轮暂停美股做空（Fail-Safe）")
     if btc_above is None:
-        print("[大盘共振告警] 无法拉取 BTC-USDT-SWAP 4H 数据，安全起见本轮暂停币圈做空（Fail-Safe）")
+        print(f"[大盘共振告警] 无法拉取 BTC-USDT-SWAP {crypto_htf_bar} 数据，安全起见本轮暂停币圈做空（Fail-Safe）")
     spy_block = True if spy_above is None else spy_above
     btc_block = True if btc_above is None else btc_above
-    print(f"[大盘共振过滤] SPY({spy_inst})禁空={spy_block}(4H站上EMA20={spy_above}) | BTC禁空={btc_block}(4H站上EMA20={btc_above})")
+    print(f"[大盘共振过滤] SPY({spy_inst})禁空={spy_block}(4H站上EMA20={spy_above}) | BTC禁空={btc_block}({crypto_htf_bar}站上EMA20={btc_above})")
     return spy_block, btc_block
 
 
@@ -611,8 +631,23 @@ def okx_get(path: str, params: Optional[Dict[str, Any]] = None) -> Optional[List
     return None
 
 
+def _okx_bar_max_age_ms(bar: str) -> int:
+    """按 K 线周期动态返回行情新鲜度阈值（ms），防止 2H / 1D / 1Dutc 正常 K 线被误判为过期跳过。"""
+    norm = str(bar or "1H").strip()
+    if norm == "1H":
+        return 3 * 3600 * 1000
+    if norm == "2H":
+        return 6 * 3600 * 1000
+    if norm == "4H":
+        return 12 * 3600 * 1000
+    if norm in ("1D", "1Dutc"):
+        return 48 * 3600 * 1000
+    return 12 * 3600 * 1000
+
+
 def fetch_okx_candles(inst_id: str, bar: str = "1H", limit: int = 100) -> Optional[pd.DataFrame]:
-    data = okx_get("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": str(limit)})
+    req_limit = max(int(limit), 100) if str(bar).strip() in ("1D", "1Dutc") else int(limit)
+    data = okx_get("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": str(req_limit)})
     if not data or len(data) < 30:
         return None
     rows = [
@@ -628,8 +663,8 @@ def fetch_okx_candles(inst_id: str, bar: str = "1H", limit: int = 100) -> Option
         for item in reversed(data)
     ]
     df = pd.DataFrame(rows)
-    # 行情新鲜度校验：若最新 K 线超过 3 个周期未更新（停牌/下架/异常），跳过
-    max_age_ms = (3 * 3600 * 1000) if bar == "1H" else (12 * 3600 * 1000)
+    # 行情新鲜度校验：按周期动态放宽上限（1H->3h, 2H->6h, 4H->12h, 1D/1Dutc->48h）
+    max_age_ms = _okx_bar_max_age_ms(bar)
     now_ms = int(time.time() * 1000)
     if now_ms - int(df["ts"].iloc[-1]) > max_age_ms:
         print(f"[OKX Stale Skip] {inst_id} ({bar}) 最新 K 线已过期，跳过")
@@ -1775,11 +1810,20 @@ def main() -> None:
     us_targets, crypto_targets = discover_okx_targets(cfg)
     spy_bull, btc_bull = get_macro_bull_flags(cfg, us_targets)
 
+    crypto_ltf_bar = str(cfg["strategy"].get("crypto_ltf_bar", "2H"))
+    crypto_htf_bar = str(cfg["strategy"].get("crypto_htf_bar", "1Dutc"))
+    crypto_min_stop = float(cfg["strategy"].get("min_stop_pct_okx_crypto", 2.0))
+    crypto_ema_align = bool(cfg["strategy"].get("enable_crypto_htf_ema_align", True))
+    us_max_ema_dist = cfg["strategy"].get("max_entry_ema10_atr_dist_okx_us_stock", 1.5)
+    a_max_ema_dist = cfg["strategy"].get("max_entry_ema10_atr_dist_a_share", 1.2)
+
     for sym in list(portfolio["okx"]["positions"].keys()):
         try:
-            df_1h = fetch_okx_candles(sym, bar="1H", limit=100)
-            if df_1h is not None:
-                manage_open_position(portfolio, "okx", sym, df_1h, cfg, closed_this_run)
+            pos_market = str(portfolio["okx"]["positions"][sym].get("market") or "okx_crypto")
+            pos_bar = crypto_ltf_bar if pos_market == "okx_crypto" else "1H"
+            df_pos_ltf = fetch_okx_candles(sym, bar=pos_bar, limit=100)
+            if df_pos_ltf is not None:
+                manage_open_position(portfolio, "okx", sym, df_pos_ltf, cfg, closed_this_run)
         except Exception as exc:
             print(f"[OKX持仓异常跳过] {sym}: {exc}")
             traceback.print_exc()
@@ -1812,14 +1856,30 @@ def main() -> None:
                 if market == "okx_us_stock":
                     if spy_bull or (base_sym in CRYPTO_LINKED_US_STOCKS and btc_bull):
                         allow_short_here = False
-                elif market == "okx_crypto" and btc_bull:
-                    allow_short_here = False
+                    df_ltf = fetch_okx_candles(inst_id, bar="1H", limit=100)
+                    df_htf = fetch_okx_candles(inst_id, bar="4H", limit=80)
+                    min_sp = us_min_stop
+                    max_ema_dist = float(us_max_ema_dist) if us_max_ema_dist is not None else None
+                    req_ema_align = False
+                else:
+                    if btc_bull:
+                        allow_short_here = False
+                    df_ltf = fetch_okx_candles(inst_id, bar=crypto_ltf_bar, limit=100)
+                    df_htf = fetch_okx_candles(inst_id, bar=crypto_htf_bar, limit=100)
+                    min_sp = crypto_min_stop
+                    max_ema_dist = None
+                    req_ema_align = crypto_ema_align
 
-                df_1h = fetch_okx_candles(inst_id, bar="1H", limit=100)
-                df_4h = fetch_okx_candles(inst_id, bar="4H", limit=80)
-                if df_1h is not None and df_4h is not None:
-                    min_sp = us_min_stop if market == "okx_us_stock" else 0.0
-                    sig = evaluate_entry_signal(df_1h, df_4h, allow_short_here, cfg, min_stop_pct=min_sp)
+                if df_ltf is not None and df_htf is not None:
+                    sig = evaluate_entry_signal(
+                        df_ltf,
+                        df_htf,
+                        allow_short_here,
+                        cfg,
+                        min_stop_pct=min_sp,
+                        max_ema10_atr_dist=max_ema_dist,
+                        require_htf_ema_align=req_ema_align,
+                    )
                     if sig:
                         if open_paper_position(portfolio, "okx", market, inst_id, base_sym, src_tag, sig, cfg, asset_type="perp"):
                             new_entries_this_run += 1
@@ -1845,6 +1905,7 @@ def main() -> None:
 
         a_ok_cnt = 0
         a_sig_cnt = 0
+        a_max_dist_val = float(a_max_ema_dist) if a_max_ema_dist is not None else None
         for item in a_targets:
             if not is_a_share_entry_time():
                 print("[A股开仓窗口已关闭] 跳过剩余新开仓扫描。")
@@ -1856,7 +1917,14 @@ def main() -> None:
                 df_daily, df_ltf = fetch_a_share_klines(code_sym, item["asset_type"])
                 if df_daily is not None and df_ltf is not None:
                     a_ok_cnt += 1
-                    sig = evaluate_entry_signal(df_ltf, df_daily, False, cfg, same_slot_vol=True)
+                    sig = evaluate_entry_signal(
+                        df_ltf,
+                        df_daily,
+                        False,
+                        cfg,
+                        same_slot_vol=True,
+                        max_ema10_atr_dist=a_max_dist_val,
+                    )
                     if sig:
                         a_sig_cnt += 1
                         open_paper_position(
