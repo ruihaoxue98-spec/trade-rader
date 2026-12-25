@@ -1,7 +1,7 @@
 # trade-rader
 
 <!-- DASHBOARD:START -->
-> 最后同步：**2026-12-25 11:55:43 CST** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
+> 最后同步：**2026-12-25 12:00:54 CST** ｜ 由 GitHub Actions 每 5 分钟自动刷新 ｜ [打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)
 
 ## 账户总览
 
