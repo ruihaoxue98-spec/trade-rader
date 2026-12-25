@@ -9,10 +9,12 @@
 
 import csv
 import html
+import io
 import json
 import math
 import os
 import re
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -108,24 +110,52 @@ STRATEGY_BUCKET_META: Dict[str, Dict[str, str]] = {
 DEFAULT_SAT_POOL_SECTORS = ["光通信", "半导体", "新能源", "金融", "消费", "医药", "资源周期"]
 
 
+def _atomic_write_text(target_path: Path, content: str, encoding: str = "utf-8") -> None:
+    """进程/线程安全的原子写盘：唯一临时文件 + flush + fsync + os.replace，异常自动清理残留。"""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target_path.parent),
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _now_bj() -> datetime:
     return datetime.now(BJ_TZ)
 
 
 def _fmt_price(val: float) -> str:
-    a = abs(val)
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(v):
+        return "N/A"
+    a = abs(v)
     if a == 0:
         return "0.00"
     if a >= 1000:
-        return f"{val:.2f}"
+        return f"{v:.2f}"
     if a >= 10:
-        return f"{val:.3f}"
+        return f"{v:.3f}"
     if a >= 1:
-        return f"{val:.4f}"
+        return f"{v:.4f}"
     if a >= 0.01:
-        return f"{val:.5f}"
+        return f"{v:.5f}"
     digits = max(5, -int(math.floor(math.log10(a))) + 3)
-    return f"{val:.{min(digits, 10)}f}"
+    return f"{v:.{min(digits, 10)}f}"
 
 
 def _parse_dt(val: Any) -> Optional[datetime]:
@@ -190,7 +220,8 @@ def load_trades(trades_csv_path: Path) -> List[Dict[str, Any]]:
     seen_ids: Dict[str, int] = {}
     with open(trades_csv_path, "r", encoding="utf-8-sig", newline="") as f:
         for raw in csv.DictReader(f):
-            if not raw.get("symbol"):
+            symbol = str(raw.get("symbol") or "").strip()
+            if not symbol:
                 continue
             exit_reason = str(raw.get("exit_reason") or "").strip()
             entry_tag_raw = str(raw.get("entry_tag") or "").strip()
@@ -293,12 +324,13 @@ def _calc_group_stats(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def _calc_series_drawdown(values: List[float]) -> Tuple[float, float, float]:
     """返回 (max_dd_pct, max_dd_abs, peak_value)。"""
-    if not values:
+    clean = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(float(v))]
+    if not clean:
         return 0.0, 0.0, 0.0
-    peak = values[0]
+    peak = clean[0]
     max_dd_abs = 0.0
     max_dd_pct = 0.0
-    for v in values:
+    for v in clean:
         if v > peak:
             peak = v
         dd_abs = peak - v
@@ -318,6 +350,7 @@ def sync_equity_history(
     """
     同步总资产时间序列 CSV：
     - 若文件不存在或为空，自动根据 created_at 与 trades_history.csv 回溯重建历史净值点；
+    - 历史曲线若出现字段缺失/断档，自动前向填充并补齐断档期间的新增平仓净值拐点；
     - 增量追加实时净值点（满足间隔 >= 15 分钟、或仓位/已实现盈亏变化、或净值变动 >= 0.15%）。
     """
     a_snap = _calc_account_snapshot(portfolio.get("a_share") or {})
@@ -330,26 +363,48 @@ def sync_equity_history(
     if equity_csv_path.exists() and equity_csv_path.stat().st_size > 0:
         with open(equity_csv_path, "r", encoding="utf-8-sig", newline="") as f:
             for r in csv.DictReader(f):
-                if not r.get("timestamp"):
+                ts_clean = str(r.get("timestamp") or "").strip()
+                if not ts_clean:
                     continue
+                prev_row = rows[-1] if rows else None
+                default_a_eq = prev_row["a_share_equity"] if prev_row else a_snap["initial_capital"]
+                default_a_real = prev_row["a_share_realized"] if prev_row else 0.0
+                default_o_eq = prev_row["okx_equity"] if prev_row else o_snap["initial_capital"]
+                default_o_real = prev_row["okx_realized"] if prev_row else 0.0
                 rows.append(
                     {
-                        "timestamp": str(r["timestamp"]).strip(),
-                        "a_share_equity": _safe_float(r.get("a_share_equity"), a_snap["initial_capital"]),
-                        "a_share_realized": _safe_float(r.get("a_share_realized"), 0.0),
+                        "timestamp": ts_clean,
+                        "a_share_equity": _safe_float(r.get("a_share_equity"), default_a_eq),
+                        "a_share_realized": _safe_float(r.get("a_share_realized"), default_a_real),
                         "a_share_unrealized": _safe_float(r.get("a_share_unrealized"), 0.0),
                         "a_share_positions": int(_safe_float(r.get("a_share_positions"), 0)),
-                        "okx_equity": _safe_float(r.get("okx_equity"), o_snap["initial_capital"]),
-                        "okx_realized": _safe_float(r.get("okx_realized"), 0.0),
+                        "okx_equity": _safe_float(r.get("okx_equity"), default_o_eq),
+                        "okx_realized": _safe_float(r.get("okx_realized"), default_o_real),
                         "okx_unrealized": _safe_float(r.get("okx_unrealized"), 0.0),
                         "okx_positions": int(_safe_float(r.get("okx_positions"), 0)),
                     }
                 )
 
     dirty = False
+    if len(rows) > 1:
+        sorted_rows = sorted(
+            rows,
+            key=lambda r: _parse_dt(r["timestamp"]) or datetime.min.replace(tzinfo=BJ_TZ),
+        )
+        if sorted_rows != rows:
+            rows = sorted_rows
+            dirty = True
+
     if not rows:
         # 首次初始化：从建账时间 + 历史已平仓逐笔回溯出完整曲线
-        created_dt = _parse_dt(portfolio.get("created_at")) or now_dt
+        parsed_created = _parse_dt(portfolio.get("created_at"))
+        trade_dts = [t["close_dt"] for t in trades if t.get("close_dt") is not None]
+        if parsed_created is not None:
+            created_dt = parsed_created
+        elif trade_dts:
+            created_dt = min(now_dt, min(trade_dts))
+        else:
+            created_dt = now_dt
         a_eq = a_snap["initial_capital"]
         o_eq = o_snap["initial_capital"]
         a_real = 0.0
@@ -391,6 +446,46 @@ def sync_equity_history(
             else:
                 rows.append(pt)
         dirty = True
+    else:
+        # 历史曲线断档修复：若 last_dt 之后、当前时刻之前有已平仓记录，增量补齐断档期已实现净值点
+        last_dt_existing = _parse_dt(rows[-1]["timestamp"])
+        now_min_dt = now_dt.replace(second=0, microsecond=0)
+        if last_dt_existing is not None:
+            gap_trades = [
+                t for t in trades
+                if t.get("close_dt") is not None
+                and last_dt_existing < t["close_dt"] < now_min_dt
+                and (t.get("close_time") or "") != now_str
+            ]
+            if gap_trades:
+                cur_a_real = rows[-1]["a_share_realized"]
+                cur_o_real = rows[-1]["okx_realized"]
+                cur_a_eq = rows[-1]["a_share_equity"]
+                cur_o_eq = rows[-1]["okx_equity"]
+                for t in gap_trades:
+                    if t["market"] == "a_share":
+                        cur_a_real = round(cur_a_real + t["net_pnl"], 2)
+                        cur_a_eq = round(a_snap["initial_capital"] + cur_a_real, 2)
+                    else:
+                        cur_o_real = round(cur_o_real + t["net_pnl"], 2)
+                        cur_o_eq = round(o_snap["initial_capital"] + cur_o_real, 2)
+                    ts_str = t["close_time"]
+                    pt = {
+                        "timestamp": ts_str,
+                        "a_share_equity": cur_a_eq,
+                        "a_share_realized": cur_a_real,
+                        "a_share_unrealized": 0.0,
+                        "a_share_positions": 0,
+                        "okx_equity": cur_o_eq,
+                        "okx_realized": cur_o_real,
+                        "okx_unrealized": 0.0,
+                        "okx_positions": 0,
+                    }
+                    if rows[-1]["timestamp"] == ts_str:
+                        rows[-1] = pt
+                    else:
+                        rows.append(pt)
+                dirty = True
 
     live_row = {
         "timestamp": now_str,
@@ -407,8 +502,8 @@ def sync_equity_history(
     last = rows[-1]
     last_dt = _parse_dt(last["timestamp"])
     mins_diff = ((now_dt - last_dt).total_seconds() / 60.0) if last_dt else float(min_interval_minutes)
-    a_move_pct = abs(live_row["a_share_equity"] - last["a_share_equity"]) / max(last["a_share_equity"], 1e-9) * 100.0
-    o_move_pct = abs(live_row["okx_equity"] - last["okx_equity"]) / max(last["okx_equity"], 1e-9) * 100.0
+    a_move_pct = abs(live_row["a_share_equity"] - last["a_share_equity"]) / max(abs(last["a_share_equity"]), 1e-9) * 100.0
+    o_move_pct = abs(live_row["okx_equity"] - last["okx_equity"]) / max(abs(last["okx_equity"]), 1e-9) * 100.0
     state_changed = (
         live_row["a_share_positions"] != last["a_share_positions"]
         or live_row["okx_positions"] != last["okx_positions"]
@@ -425,13 +520,11 @@ def sync_equity_history(
         dirty = True
 
     if dirty or not equity_csv_path.exists():
-        equity_csv_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = equity_csv_path.with_suffix(".csv.tmp")
-        with open(tmp_path, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=EQUITY_FIELDNAMES)
-            writer.writeheader()
-            writer.writerows(rows)
-        os.replace(tmp_path, equity_csv_path)
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=EQUITY_FIELDNAMES, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        _atomic_write_text(equity_csv_path, buf.getvalue(), encoding="utf-8")
 
     return rows
 
@@ -449,8 +542,15 @@ def render_equity_svg(
     plot_w = width - pad_l - pad_r
     plot_h = height - pad_t - pad_b
 
-    if not points:
-        points = [(_now_bj().strftime("%Y-%m-%d %H:%M"), initial_capital)]
+    safe_init = _safe_float(initial_capital, 0.0)
+    clean_points: List[Tuple[str, float]] = []
+    for ts_label, raw_val in points:
+        fallback_v = clean_points[-1][1] if clean_points else safe_init
+        clean_points.append((str(ts_label or ""), _safe_float(raw_val, fallback_v)))
+    if not clean_points:
+        clean_points = [(_now_bj().strftime("%Y-%m-%d %H:%M"), safe_init)]
+    points = clean_points
+    initial_capital = safe_init
 
     values = [p[1] for p in points]
     curr_val = values[-1]
@@ -565,10 +665,7 @@ def render_equity_svg(
   {"".join(x_labels)}
 </svg>
 '''
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_suffix(".svg.tmp")
-    tmp_path.write_text(svg, encoding="utf-8")
-    os.replace(tmp_path, out_path)
+    _atomic_write_text(out_path, svg, encoding="utf-8")
     return svg
 
 
@@ -720,17 +817,23 @@ def _fetch_okx_trade_candles(
                 j = _http_get_json(f"{domain}{endpoint}?{params}", timeout=10)
                 if isinstance(j, dict) and j.get("code") == "0":
                     for row in j.get("data") or []:
-                        if len(row) < 5:
+                        if not isinstance(row, (list, tuple)) or len(row) < 5:
                             continue
-                        ts_ms = int(row[0])
+                        try:
+                            ts_ms = int(row[0])
+                            o_v, h_v, l_v, c_v = float(row[1]), float(row[2]), float(row[3]), float(row[4])
+                        except (TypeError, ValueError):
+                            continue
+                        if not all(math.isfinite(x) and x > 0 for x in (o_v, h_v, l_v, c_v)):
+                            continue
                         if start_ms - bar_ms <= ts_ms <= end_ms + bar_ms:
                             ts_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=BJ_TZ).strftime("%Y-%m-%d %H:%M")
                             merged[ts_ms] = [
                                 ts_str,
-                                round(float(row[1]), 6),
-                                round(float(row[2]), 6),
-                                round(float(row[3]), 6),
-                                round(float(row[4]), 6),
+                                round(o_v, 6),
+                                round(h_v, 6),
+                                round(l_v, 6),
+                                round(c_v, 6),
                             ]
                     fetched = True
                     break
@@ -759,16 +862,18 @@ def _fetch_a_share_trade_candles(
         try:
             url = f"{host}/appstock/app/kline/mkline?param={sym},{bar},,120"
             j = _http_get_json(url, timeout=10)
-            node = (j.get("data") or {}).get(sym) or {}
-            raw_rows = node.get(bar) or []
-            if raw_rows:
+            data_obj = j.get("data") if isinstance(j, dict) else None
+            node = data_obj.get(sym) if isinstance(data_obj, dict) else None
+            if isinstance(node, dict):
+                raw_rows = node.get(bar) or []
+            if isinstance(raw_rows, list) and raw_rows:
                 break
         except Exception:
             continue
 
     bars: List[List[Any]] = []
     for row in raw_rows:
-        if len(row) < 5:
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
             continue
         s = str(row[0]).strip()
         if len(s) == 12 and s.isdigit():
@@ -778,15 +883,21 @@ def _fetch_a_share_trade_candles(
         dt = _parse_dt(ts_str)
         if not dt:
             continue
+        try:
+            o_v, c_v, h_v, l_v = float(row[1]), float(row[2]), float(row[3]), float(row[4])
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) and x > 0 for x in (o_v, h_v, l_v, c_v)):
+            continue
         ts_ms = int(dt.timestamp() * 1000)
         if start_ms <= ts_ms <= end_ms:
             bars.append(
                 [
                     dt.strftime("%Y-%m-%d %H:%M"),
-                    round(float(row[1]), 6),
-                    round(float(row[3]), 6),
-                    round(float(row[4]), 6),
-                    round(float(row[2]), 6),
+                    round(o_v, 6),
+                    round(h_v, 6),
+                    round(l_v, 6),
+                    round(c_v, 6),
                 ]
             )
     return ("15m" if bar == "m15" else "1H"), bars
@@ -815,7 +926,7 @@ def compute_trade_excursions(
     bar_ms = _bar_duration_ms(bar_label)
 
     def pnl_at(price: float) -> float:
-        if entry_p <= 0:
+        if entry_p <= 0 or not math.isfinite(price):
             return 0.0
         ratio = (price - entry_p) / entry_p if side == "long" else (entry_p - price) / entry_p
         return notional * ratio
@@ -826,6 +937,8 @@ def compute_trade_excursions(
         e_ms = int(entry_dt.timestamp() * 1000)
         c_ms = int(close_dt.timestamp() * 1000)
         for b in bars:
+            if not isinstance(b, (list, tuple)) or len(b) < 4:
+                continue
             b_dt = _parse_dt(b[0])
             if not b_dt:
                 continue
@@ -836,9 +949,12 @@ def compute_trade_excursions(
             else:
                 in_window = (b_ms >= e_ms) and (b_ms + bar_ms <= c_ms)
             if in_window:
-                h_p, l_p = float(b[2]), float(b[3])
+                h_p = _safe_float(b[2], 0.0)
+                l_p = _safe_float(b[3], 0.0)
+                if h_p <= 0 or l_p <= 0:
+                    continue
                 fav_p, adv_p = (h_p, l_p) if side == "long" else (l_p, h_p)
-                steps.append((b[0], fav_p, adv_p))
+                steps.append((str(b[0]), fav_p, adv_p))
     steps.append((close_time, exit_p, exit_p))
 
     mfe_pnl = 0.0
@@ -949,11 +1065,11 @@ def sync_trade_tracks(
             t.update(fallback)
 
     if dirty or not tracks_path.exists():
-        tracks_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = tracks_path.with_suffix(".json.tmp")
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(tracks, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp_path, tracks_path)
+        _atomic_write_text(
+            tracks_path,
+            json.dumps(tracks, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
 
     return tracks
 
@@ -994,7 +1110,10 @@ def _build_sector_lookup(cfg: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]
 
 
 def _count_trading_days(start_dt: datetime, end_dt: datetime, market: str = "a_share") -> int:
-    d1, d2 = start_dt.date(), end_dt.date()
+    target_tz = NY_TZ if market == "okx_us_stock" else BJ_TZ
+    s_dt = start_dt.astimezone(target_tz) if start_dt.tzinfo is not None else start_dt
+    e_dt = end_dt.astimezone(target_tz) if end_dt.tzinfo is not None else end_dt
+    d1, d2 = s_dt.date(), e_dt.date()
     if d2 <= d1:
         return 0
     holidays = US_HOLIDAYS if market == "okx_us_stock" else CN_HOLIDAYS
@@ -1028,7 +1147,11 @@ def _build_rebalance_progress(
             "state": "pending_first",
             "status_text": "尚未首轮调仓",
         }
-    last_dt = _parse_dt(clean_date)
+    target_tz = NY_TZ if market == "okx_us_stock" else BJ_TZ
+    try:
+        last_dt: Optional[datetime] = datetime.strptime(clean_date, "%Y-%m-%d").replace(tzinfo=target_tz)
+    except ValueError:
+        last_dt = None
     if last_dt is None:
         return {
             "label": label,
@@ -1041,7 +1164,7 @@ def _build_rebalance_progress(
             "state": "unknown",
             "status_text": f"日期异常 ({clean_date})",
         }
-    ref_dt = now_dt.astimezone(NY_TZ if market == "okx_us_stock" else BJ_TZ)
+    ref_dt = now_dt.astimezone(target_tz)
     elapsed = _count_trading_days(last_dt, ref_dt, market=market)
     remaining = max(0, interval - elapsed)
     progress_pct = round(min(100.0, elapsed / interval * 100.0), 1)
@@ -1080,12 +1203,16 @@ def _fetch_a_share_daily_closes(code: str, timeout: int = 6) -> Tuple[List[float
         try:
             url = f"{host}/appstock/app/fqkline/get?param={sym},day,,,100,qfq"
             j = _http_get_json(url, timeout=timeout)
-            node = (j.get("data") or {}).get(sym) or {}
-            rows = node.get("qfqday") or node.get("day") or []
-            closes = [float(r[2]) for r in rows if isinstance(r, list) and len(r) >= 3 and _safe_float(r[2]) > 0]
-            if len(closes) >= 20:
-                as_of = str(rows[-1][0])[:10]
-                return closes, as_of, "腾讯"
+            data_obj = j.get("data") if isinstance(j, dict) else None
+            node = data_obj.get(sym) if isinstance(data_obj, dict) else None
+            rows = (node.get("qfqday") or node.get("day") or []) if isinstance(node, dict) else []
+            pairs = [
+                (str(r[0])[:10], _safe_float(r[2]))
+                for r in rows
+                if isinstance(r, list) and len(r) >= 3 and _safe_float(r[2]) > 0
+            ]
+            if len(pairs) >= 20:
+                return [p[1] for p in pairs], pairs[-1][0], "腾讯"
         except Exception:
             continue
     try:
@@ -1093,10 +1220,13 @@ def _fetch_a_share_daily_closes(code: str, timeout: int = 6) -> Tuple[List[float
         url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?{params}"
         j = _http_get_json(url, timeout=timeout)
         if isinstance(j, list):
-            closes = [_safe_float(x.get("close")) for x in j if isinstance(x, dict) and _safe_float(x.get("close")) > 0]
-            if len(closes) >= 20:
-                as_of = str(j[-1].get("day") or "")[:10]
-                return closes, as_of, "新浪"
+            pairs = [
+                (str(x.get("day") or "")[:10], _safe_float(x.get("close")))
+                for x in j
+                if isinstance(x, dict) and _safe_float(x.get("close")) > 0
+            ]
+            if len(pairs) >= 20:
+                return [p[1] for p in pairs], pairs[-1][0], "新浪"
     except Exception:
         pass
     return [], "", ""
@@ -1309,7 +1439,12 @@ def compute_underwater_drawdown(
             "current_underwater_points": 0,
         }
 
-    running_peak = float(values[0])
+    clean_vals: List[float] = []
+    for raw_v in values[:n]:
+        fallback = clean_vals[-1] if clean_vals else 0.0
+        clean_vals.append(_safe_float(raw_v, fallback))
+
+    running_peak = clean_vals[0]
     running_peak_idx = 0
     dd_series: List[float] = []
 
@@ -1323,7 +1458,7 @@ def compute_underwater_drawdown(
     current_underwater_points = 0
 
     for i in range(n):
-        v = float(values[i])
+        v = clean_vals[i]
         if v >= running_peak:
             running_peak = v
             running_peak_idx = i
@@ -1347,7 +1482,7 @@ def compute_underwater_drawdown(
     max_dd_recovery_idx: Optional[int] = None
     if max_dd_pct > 0:
         for j in range(max_dd_trough_idx + 1, n):
-            if float(values[j]) >= max_dd_peak_val - 1e-9:
+            if clean_vals[j] >= max_dd_peak_val - 1e-9:
                 max_dd_recovery_idx = j
                 break
 
@@ -1696,8 +1831,14 @@ def build_dashboard_payload(
     o_stats = _calc_group_stats(o_trades)
     all_stats = _calc_group_stats(trades)
 
-    a_dd_pct, a_dd_abs, a_peak = _calc_series_drawdown([r["a_share_equity"] for r in equity_rows])
-    o_dd_pct, o_dd_abs, o_peak = _calc_series_drawdown([r["okx_equity"] for r in equity_rows])
+    a_eq_series = [_safe_float(r.get("a_share_equity"), a_snap["initial_capital"]) for r in equity_rows]
+    o_eq_series = [_safe_float(r.get("okx_equity"), o_snap["initial_capital"]) for r in equity_rows]
+    a_dd_pct, a_dd_abs, a_peak = _calc_series_drawdown(a_eq_series)
+    o_dd_pct, o_dd_abs, o_peak = _calc_series_drawdown(o_eq_series)
+    if not a_eq_series:
+        a_peak = round(max(a_snap["initial_capital"], a_snap["equity"]), 2)
+    if not o_eq_series:
+        o_peak = round(max(o_snap["initial_capital"], o_snap["equity"]), 2)
     a_snap.update({"max_drawdown_pct": a_dd_pct, "max_drawdown_abs": a_dd_abs, "peak_equity": a_peak, **a_stats})
     o_snap.update({"max_drawdown_pct": o_dd_pct, "max_drawdown_abs": o_dd_abs, "peak_equity": o_peak, **o_stats})
 
@@ -1871,7 +2012,11 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
             lev_txt = f"{int(round(t['leverage']))}x"
             mfe_str = f"+{t['mfe_pnl']:.1f}" if t.get("mfe_pnl") is not None else "—"
             mae_str = f"{t['mae_pnl']:.1f}" if t.get("mae_pnl") is not None else "—"
-            dd_str = f"-{t['max_dd_pnl']:.1f} ({t['max_dd_pct']:.1f}%)" if t.get("max_dd_pnl") is not None else "—"
+            dd_str = (
+                f"-{t['max_dd_pnl']:.1f} ({t['max_dd_pct']:.1f}%)"
+                if (t.get("max_dd_pnl") is not None and t.get("max_dd_pct") is not None)
+                else "—"
+            )
             lines.append(
                 f"| {t['close_time']} | {MARKET_LABELS.get(t['market'], t['market'])} | {t['name']} | {side_cn} `{lev_txt}` "
                 f"| {t['entry_tag']} | {t['exit_reason']} | `{mfe_str}` / `{mae_str}` {unit} | `{dd_str}` "
@@ -1900,17 +2045,11 @@ def update_readme_dashboard(payload: Dict[str, Any], readme_path: Path) -> None:
         header = existing.rstrip() or "# Trade Radar · 多市场模拟盘实时看板"
         updated = f"{header}\n\n{section}\n"
 
-    tmp_path = readme_path.with_suffix(".md.tmp")
-    tmp_path.write_text(updated, encoding="utf-8")
-    os.replace(tmp_path, readme_path)
+    _atomic_write_text(readme_path, updated, encoding="utf-8")
 
 
 def export_dashboard_json(payload: Dict[str, Any], out_path: Path) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_suffix(".json.tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, out_path)
+    _atomic_write_text(out_path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def refresh_dashboard(
@@ -1926,8 +2065,8 @@ def refresh_dashboard(
     tracks = sync_trade_tracks(trades, data_dir / "trade_tracks.json", fetch_missing=fetch_tracks)
     equity_rows = sync_equity_history(portfolio, trades, data_dir / "equity_history.csv")
 
-    a_init = _safe_float((portfolio.get("a_share") or {}).get("initial_capital"), 300000.0)
-    o_init = _safe_float((portfolio.get("okx") or {}).get("initial_capital"), 7500.0)
+    a_init = _calc_account_snapshot(portfolio.get("a_share") or {})["initial_capital"]
+    o_init = _calc_account_snapshot(portfolio.get("okx") or {})["initial_capital"]
     render_equity_svg(
         title="OKX 模拟盘总资产曲线 (USDT)",
         unit="USDT",
@@ -1958,11 +2097,11 @@ def refresh_dashboard(
     export_dashboard_json(payload, base_dir / "docs" / "dashboard_data.json")
     # 同步导出压缩版单笔走势缓存供 GitHub Pages 弹窗按需加载
     docs_tracks = base_dir / "docs" / "trade_tracks.json"
-    docs_tracks.parent.mkdir(parents=True, exist_ok=True)
-    tmp_tracks = docs_tracks.with_suffix(".json.tmp")
-    with open(tmp_tracks, "w", encoding="utf-8") as f:
-        json.dump(tracks, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp_tracks, docs_tracks)
+    _atomic_write_text(
+        docs_tracks,
+        json.dumps(tracks, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
     return payload
 
 

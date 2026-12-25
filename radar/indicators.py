@@ -1,5 +1,6 @@
 """技术指标与形态纯计算引擎：EMA/ATR/RSI、支撑压力位、鱼尾止盈、收盘/实时切分及大周期/行业限额筛选。"""
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -66,18 +67,23 @@ def calc_support_resistance(
     df: pd.DataFrame, price: float, atr: float, min_atr_dist: float = 1.0
 ) -> Tuple[float, float]:
     """多空完全对称的支撑位 / 压力位估算（过滤距现价不足 min_atr_dist*ATR 的近距毛刺极值；无有效极值时对称使用 3.0*ATR 兜底）。"""
+    safe_atr = max(float(atr), 0.0) if math.isfinite(float(atr)) else 0.0
     window = df.tail(60)
+    if window.empty:
+        return round(max(price - 3.0 * safe_atr, price * 0.5), 6), round(price + 3.0 * safe_atr, 6)
     highs = window["high"].values
     lows = window["low"].values
 
     pivot_highs, pivot_lows = [], []
     for i in range(2, len(window) - 2):
-        if highs[i] >= max(highs[i - 2 : i + 3]):
+        h_slice = highs[i - 2 : i + 3]
+        l_slice = lows[i - 2 : i + 3]
+        if math.isfinite(float(highs[i])) and all(math.isfinite(float(x)) for x in h_slice) and highs[i] >= max(h_slice):
             pivot_highs.append(float(highs[i]))
-        if lows[i] <= min(lows[i - 2 : i + 3]):
+        if math.isfinite(float(lows[i])) and all(math.isfinite(float(x)) for x in l_slice) and lows[i] <= min(l_slice):
             pivot_lows.append(float(lows[i]))
 
-    min_dist = max(price * 0.003, max(float(min_atr_dist), 0.0) * max(float(atr), 0.0))
+    min_dist = max(price * 0.003, max(float(min_atr_dist), 0.0) * safe_atr)
     fallback_dist = max(price * 0.01, min_dist)
 
     resistances = sorted([r for r in pivot_highs if r >= price + min_dist])
@@ -87,13 +93,13 @@ def calc_support_resistance(
         nearest_res = resistances[0]
     else:
         max60 = float(window["high"].max())
-        nearest_res = max60 if max60 >= price + fallback_dist else price + 3.0 * atr
+        nearest_res = max60 if (math.isfinite(max60) and max60 >= price + fallback_dist) else price + 3.0 * safe_atr
 
     if supports:
         nearest_sup = supports[0]
     else:
         min60 = float(window["low"].min())
-        nearest_sup = min60 if min60 <= price - fallback_dist else max(price - 3.0 * atr, price * 0.5)
+        nearest_sup = min60 if (math.isfinite(min60) and min60 <= price - fallback_dist) else max(price - 3.0 * safe_atr, price * 0.5)
 
     return round(nearest_sup, 6), round(nearest_res, 6)
 
@@ -106,38 +112,44 @@ def check_fishtail(df_closed: pd.DataFrame, side: str, res: float, sup: float, c
     last = df_closed.iloc[-1]
     prev = df_closed.iloc[-2]
     atr = float(last["atr"])
-    if atr <= 0:
+    if not math.isfinite(atr) or atr <= 0:
+        return False, ""
+    last_o, last_h, last_l, last_c = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+    last_ema, last_rsi, prev_rsi = float(last["ema_fast"]), float(last["rsi"]), float(prev["rsi"])
+    last_vol, last_vol_sma = float(last["volume"]), float(last["vol_sma"])
+    if not all(math.isfinite(v) for v in (last_o, last_h, last_l, last_c, last_ema, last_rsi, prev_rsi, last_vol)):
         return False, ""
 
-    body = abs(float(last["close"]) - float(last["open"]))
-    upper_wick = float(last["high"]) - max(float(last["open"]), float(last["close"]))
-    lower_wick = min(float(last["open"]), float(last["close"])) - float(last["low"])
-    vol_ratio = float(last["volume"]) / max(float(last["vol_sma"]), 1e-9)
+    body = abs(last_c - last_o)
+    upper_wick = last_h - max(last_o, last_c)
+    lower_wick = min(last_o, last_c) - last_l
+    vol_denom = max(last_vol_sma, 1e-9) if math.isfinite(last_vol_sma) else 1e-9
+    vol_ratio = last_vol / vol_denom
     _fmt_price = resolve("fmt_price", fmt_price)
 
     if side == "long":
-        dist_ema = (float(last["close"]) - float(last["ema_fast"])) / atr
+        dist_ema = (last_c - last_ema) / atr
         reasons = []
-        if float(last["rsi"]) >= s["fishtail_rsi_high"] or dist_ema >= s["fishtail_ema_atr_dist"]:
-            reasons.append(f"短线过热(RSI {last['rsi']:.1f} / 偏离EMA10 {dist_ema:.1f}ATR)")
+        if last_rsi >= s["fishtail_rsi_high"] or dist_ema >= s["fishtail_ema_atr_dist"]:
+            reasons.append(f"短线过热(RSI {last_rsi:.1f} / 偏离EMA10 {dist_ema:.1f}ATR)")
         if upper_wick >= max(body * 1.5, atr * 0.6) and vol_ratio >= 1.4:
             reasons.append(f"高位放量长上影(量比 {vol_ratio:.1f}x)")
-        if float(last["high"]) >= res * 0.99 and float(last["close"]) < float(last["open"]) and vol_ratio >= 1.3:
+        if last_h >= res * 0.99 and last_c < last_o and vol_ratio >= 1.3:
             reasons.append(f"触及压力位 {_fmt_price(res)} 放量收阴")
-        if float(prev["rsi"]) >= s["fishtail_rsi_high"] and float(last["rsi"]) < float(prev["rsi"]):
+        if prev_rsi >= s["fishtail_rsi_high"] and last_rsi < prev_rsi:
             reasons.append("RSI高位钝化拐头")
         if len(reasons) >= 2:
             return True, " + ".join(reasons)
     else:
-        dist_ema = (float(last["ema_fast"]) - float(last["close"])) / atr
+        dist_ema = (last_ema - last_c) / atr
         reasons = []
-        if float(last["rsi"]) <= s["fishtail_rsi_low"] or dist_ema >= s["fishtail_ema_atr_dist"]:
-            reasons.append(f"短线超卖(RSI {last['rsi']:.1f} / 偏离EMA10 {dist_ema:.1f}ATR)")
+        if last_rsi <= s["fishtail_rsi_low"] or dist_ema >= s["fishtail_ema_atr_dist"]:
+            reasons.append(f"短线超卖(RSI {last_rsi:.1f} / 偏离EMA10 {dist_ema:.1f}ATR)")
         if lower_wick >= max(body * 1.5, atr * 0.6) and vol_ratio >= 1.4:
             reasons.append(f"低位放量长下影(量比 {vol_ratio:.1f}x)")
-        if float(last["low"]) <= sup * 1.01 and float(last["close"]) > float(last["open"]) and vol_ratio >= 1.3:
+        if last_l <= sup * 1.01 and last_c > last_o and vol_ratio >= 1.3:
             reasons.append(f"触及支撑位 {_fmt_price(sup)} 放量反抽")
-        if float(prev["rsi"]) <= s["fishtail_rsi_low"] and float(last["rsi"]) > float(prev["rsi"]):
+        if prev_rsi <= s["fishtail_rsi_low"] and last_rsi > prev_rsi:
             reasons.append("RSI低位拐头")
         if len(reasons) >= 2:
             return True, " + ".join(reasons)
@@ -153,6 +165,8 @@ def split_confirmed_and_live(df: pd.DataFrame) -> Tuple[pd.DataFrame, float]:
     - A 股日线（YYYY-MM-DD 字符串）：仅在盘中（<15:00）且最后一根为今日未收盘日线时剔除最后一根；
     - 实时价统一取原始数据最后一根的 close。
     """
+    if df is None or df.empty:
+        return pd.DataFrame(), 0.0
     live_price = float(df.iloc[-1]["close"])
     if "confirm" in df.columns:
         confirmed = df[df["confirm"] == 1]
@@ -180,7 +194,10 @@ def is_htf_bull(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Optional[
     if len(htf_closed) < 22:
         return None
     h_cur, h_prev = htf_closed.iloc[-1], htf_closed.iloc[-2]
-    return float(h_cur["close"]) > float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) > float(h_prev["ema_mid"])
+    c_val, e_cur, e_prev = float(h_cur["close"]), float(h_cur["ema_mid"]), float(h_prev["ema_mid"])
+    if not (math.isfinite(c_val) and math.isfinite(e_cur) and math.isfinite(e_prev)):
+        return None
+    return c_val > e_cur and e_cur > e_prev
 
 
 def is_htf_above_ema(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Optional[bool]:
@@ -192,7 +209,10 @@ def is_htf_above_ema(df_4h: Optional[pd.DataFrame], cfg: Dict[str, Any]) -> Opti
     if len(htf_closed) < 22:
         return None
     h_cur = htf_closed.iloc[-1]
-    return float(h_cur["close"]) >= float(h_cur["ema_mid"])
+    c_val, e_cur = float(h_cur["close"]), float(h_cur["ema_mid"])
+    if not (math.isfinite(c_val) and math.isfinite(e_cur)):
+        return None
+    return c_val >= e_cur
 
 
 def _select_a_share_bucket_top_k(

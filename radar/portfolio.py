@@ -1,11 +1,14 @@
 """模拟盘账本读写、原子落盘、仓位与真实税费计算、CSV 归档、周报统计及微信推送模块。"""
 
 import csv
+import io
 import json
 import math
 import os
 import re
+import tempfile
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -13,6 +16,7 @@ import requests
 
 from radar._compat import resolve
 from radar.config_time import (
+    BJ_TZ,
     DATA_DIR,
     PORTFOLIO_PATH,
     TRADES_CSV_PATH,
@@ -20,6 +24,28 @@ from radar.config_time import (
     fmt_price,
     now_bj,
 )
+
+
+def _atomic_write_text(target_path: Path, content: str, encoding: str = "utf-8") -> None:
+    """进程/线程安全的原子写盘：唯一临时文件 + flush + fsync + os.replace，异常自动清理残留。"""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target_path.parent),
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 # ==================== 微信 PushPlus 推送模块 ====================
@@ -186,51 +212,72 @@ def init_or_load_portfolio(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def save_portfolio(portfolio: Dict[str, Any]) -> None:
-    """原子写入账本：先写临时文件再 os.replace，避免中途被杀导致 JSON 损坏。"""
+    """原子写入账本：唯一临时文件 + fsync + os.replace，避免并发碰撞或中途被杀导致 JSON 损坏。"""
     data_dir = resolve("DATA_DIR", DATA_DIR)
     portfolio_path = resolve("PORTFOLIO_PATH", PORTFOLIO_PATH)
     data_dir.mkdir(parents=True, exist_ok=True)
     portfolio["updated_at"] = resolve("now_bj", now_bj)().isoformat()
-    tmp_path = portfolio_path.with_suffix(".json.tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(portfolio, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, portfolio_path)
+    payload = json.dumps(portfolio, ensure_ascii=False, indent=2)
+    _atomic_write_text(portfolio_path, payload, encoding="utf-8")
 
 
 def append_trade_history(row: Dict[str, Any]) -> None:
-    """幂等写入平仓历史：支持 trade_id 去重与空文件补表头。"""
+    """幂等、原子写入平仓历史：结构化 CSV 解析精确去重（兼容无 trade_id 旧表头）并补全表头与换行。"""
     data_dir = resolve("DATA_DIR", DATA_DIR)
     trades_csv_path = resolve("TRADES_CSV_PATH", TRADES_CSV_PATH)
     data_dir.mkdir(parents=True, exist_ok=True)
     row = dict(row)
-    trade_id = row.get("trade_id") or f"{row.get('symbol')}|{row.get('entry_time')}|{row.get('close_time')}"
+    trade_id = str(row.get("trade_id") or f"{row.get('symbol')}|{row.get('entry_time')}|{row.get('close_time')}").strip()
     row["trade_id"] = trade_id
 
-    fieldnames = [
+    default_fieldnames = [
         "trade_id", "close_time", "market", "symbol", "name", "side", "entry_tag",
         "entry_time", "entry_price", "exit_price", "leverage", "notional",
         "margin_used", "hold_hours", "exit_category", "exit_reason",
         "gross_pnl", "fee", "net_pnl", "return_on_margin_pct", "entry_rr",
     ]
-    file_has_content = trades_csv_path.exists() and trades_csv_path.stat().st_size > 0
-    if file_has_content:
-        with open(trades_csv_path, "r", encoding="utf-8-sig") as f:
-            existing_lines = f.read().splitlines()
-        if existing_lines:
-            existing_header = existing_lines[0].strip().split(",")
-            sig_key = f"{row.get('symbol')},{row.get('name')},{row.get('side')},{row.get('entry_tag')},{row.get('entry_time')}"
-            for ln in existing_lines[1:]:
-                if trade_id in ln or (row.get("close_time", "") in ln and sig_key in ln):
-                    return
-            fieldnames = existing_header
-    enc = "utf-8" if file_has_content else "utf-8-sig"
-    with open(trades_csv_path, "a", encoding=enc, newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-        if not file_has_content:
-            writer.writeheader()
+
+    def _legacy_sig(rec: Dict[str, Any]) -> Tuple[str, str, str, str, str, str]:
+        return (
+            str(rec.get("close_time") or "").strip(),
+            str(rec.get("symbol") or "").strip(),
+            str(rec.get("side") or "").strip(),
+            str(rec.get("entry_tag") or "").strip(),
+            str(rec.get("entry_time") or "").strip(),
+            str(rec.get("exit_reason") or "").strip(),
+        )
+
+    existing_text = ""
+    fieldnames = default_fieldnames
+    has_valid_header = False
+
+    if trades_csv_path.exists() and trades_csv_path.stat().st_size > 0:
+        existing_text = trades_csv_path.read_text(encoding="utf-8-sig")
+        if existing_text.strip():
+            reader = csv.DictReader(io.StringIO(existing_text))
+            parsed_header = [h.strip() for h in (reader.fieldnames or []) if h and h.strip()]
+            if parsed_header:
+                has_valid_header = True
+                fieldnames = parsed_header
+                target_sig = _legacy_sig(row)
+                for existing_row in reader:
+                    existing_tid = str(existing_row.get("trade_id") or "").strip()
+                    if existing_tid:
+                        if existing_tid == trade_id:
+                            return
+                    elif target_sig[0] and _legacy_sig(existing_row) == target_sig:
+                        return
+
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore", lineterminator="\n")
+    if not has_valid_header:
+        writer.writeheader()
         writer.writerow(row)
+        _atomic_write_text(trades_csv_path, buf.getvalue(), encoding="utf-8-sig")
+    else:
+        writer.writerow(row)
+        prefix = existing_text if existing_text.endswith(("\n", "\r")) else f"{existing_text}\n"
+        _atomic_write_text(trades_csv_path, prefix + buf.getvalue(), encoding="utf-8-sig")
 
 
 def flush_pending_trades(portfolio: Dict[str, Any]) -> None:
@@ -386,13 +433,19 @@ def generate_weekly_report(portfolio: Dict[str, Any]) -> None:
     if df.empty:
         return
 
+    df["net_pnl"] = pd.to_numeric(df.get("net_pnl"), errors="coerce").fillna(0.0)
+    df["return_on_margin_pct"] = pd.to_numeric(df.get("return_on_margin_pct"), errors="coerce").fillna(0.0)
+
     if "exit_category" not in df.columns:
         df["exit_category"] = df["exit_reason"].astype(str).apply(lambda x: x.split("(")[0])
     else:
         df["exit_category"] = df["exit_category"].fillna(df["exit_reason"].astype(str).apply(lambda x: x.split("(")[0]))
 
-    df["close_dt"] = pd.to_datetime(df["close_time"], errors="coerce")
-    cutoff = pd.Timestamp(_now_bj().replace(tzinfo=None) - timedelta(days=7))
+    close_dt = pd.to_datetime(df["close_time"], errors="coerce")
+    if getattr(close_dt.dt, "tz", None) is not None:
+        close_dt = close_dt.dt.tz_convert(BJ_TZ).dt.tz_localize(None)
+    df["close_dt"] = close_dt
+    cutoff = pd.Timestamp(_now_bj().astimezone(BJ_TZ).replace(tzinfo=None) - timedelta(days=7))
     df_7d = df[df["close_dt"] >= cutoff]
 
     total = len(df)
@@ -422,5 +475,5 @@ def generate_weekly_report(portfolio: Dict[str, Any]) -> None:
     for cat, grp in df.groupby("exit_category"):
         lines.append(f"- `{cat}`：{len(grp)} 笔｜均收益 `{grp['return_on_margin_pct'].mean():+.2f}%`")
 
-    weekly_report_path.write_text("\n".join(lines), encoding="utf-8")
+    _atomic_write_text(weekly_report_path, "\n".join(lines), encoding="utf-8")
     _send_wechat_push("【超短策略模拟盘·复盘周报】", lines, portfolio=portfolio)
