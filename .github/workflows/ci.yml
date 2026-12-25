@@ -1,0 +1,79 @@
+name: CI - Offline Tests & Syntax Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Python Compile, Unit Tests & Dashboard JS Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check Python syntax (py_compile)
+        run: |
+          python - <<'PY'
+          import py_compile
+          from pathlib import Path
+
+          files = sorted(
+              [p for p in Path(".").glob("*.py")]
+              + [p for p in Path("radar").glob("*.py")]
+              + [p for p in Path("tests").glob("*.py")]
+          )
+          assert files, "No Python files found to compile"
+          for f in files:
+              py_compile.compile(str(f), doraise=True)
+          print(f"py_compile OK: {len(files)} Python files checked.")
+          PY
+
+      - name: Run full offline unit test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Check docs/index.html inline JS syntax (node --check)
+        run: |
+          python - <<'PY'
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          html = Path("docs/index.html").read_text(encoding="utf-8")
+          blocks = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.S | re.I)
+          inline_blocks = [b for b in blocks if b.strip()]
+          assert inline_blocks, "Expected at least one inline <script> block in docs/index.html"
+          for idx, code in enumerate(inline_blocks, start=1):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tf:
+                  tf.write(code)
+                  tf.flush()
+                  subprocess.run(["node", "--check", tf.name], check=True)
+          print(f"node --check OK: {len(inline_blocks)} inline JS block(s) validated.")
+          PY

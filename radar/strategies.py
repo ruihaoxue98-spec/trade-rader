@@ -1,0 +1,1464 @@
+"""交易信号评估、持仓止损/分批止盈管理、美股双周动量轮动、A 股大盘门控/RS 与 v6 双桶轮动及主循环。"""
+
+import math
+import os
+import time
+import traceback
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import pandas as pd
+
+from radar._compat import resolve
+from radar.config_time import (
+    A_ROT_CORE_ENTRY,
+    A_ROT_CORE_SOURCE,
+    A_ROT_SAT_ENTRY,
+    A_ROT_SAT_SOURCE,
+    BASE_DIR,
+    BJ_TZ,
+    CRYPTO_LINKED_US_STOCKS,
+    NY_TZ,
+    count_trading_days,
+    fmt_price,
+    is_a_share_entry_time,
+    is_a_share_rotation_position,
+    is_a_share_t0_etf,
+    is_a_share_trading_time,
+    is_us_stock_entry_time,
+    load_config,
+    now_bj,
+    now_ny,
+)
+from radar.fetchers import (
+    _fetch_a_share_daily_for_rotation,
+    _fetch_us_daily_for_rotation,
+    discover_a_share_targets,
+    discover_okx_targets,
+    extract_okx_base,
+    fetch_a_share_klines,
+    fetch_okx_candles,
+    get_macro_bull_flags,
+)
+from radar.indicators import (
+    _select_a_share_bucket_top_k,
+    calc_support_resistance,
+    check_fishtail,
+    compute_indicators,
+    split_confirmed_and_live,
+)
+from radar.portfolio import (
+    _calc_trade_pnl_and_fee,
+    calc_account_equity,
+    flush_pending_trades,
+    generate_weekly_report,
+    init_or_load_portfolio,
+    save_portfolio,
+    send_wechat_push,
+    size_a_share_position,
+    size_okx_position,
+)
+
+
+def evaluate_entry_signal(
+    df_ltf: pd.DataFrame,
+    df_htf: pd.DataFrame,
+    allow_short: bool,
+    cfg: Dict[str, Any],
+    min_stop_pct: float = 0.0,
+    same_slot_vol: bool = False,
+    max_ema10_atr_dist: Optional[float] = None,
+    require_htf_ema_align: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    信号形态用已收盘 K 线 iloc[-2] 确认（不重绘），
+    但模拟盘成交价取当前实时价 iloc[-1]["close"]，并做偏离/止损有效性校验。
+    """
+    if len(df_ltf) < 35 or len(df_htf) < 25:
+        return None
+
+    s = cfg["strategy"]
+    _compute_indicators = resolve("compute_indicators", compute_indicators)
+    _split_confirmed_and_live = resolve("split_confirmed_and_live", split_confirmed_and_live)
+    _calc_sr = resolve("calc_support_resistance", calc_support_resistance)
+
+    ltf = _compute_indicators(df_ltf, cfg, same_slot_vol=same_slot_vol)
+    htf = _compute_indicators(df_htf, cfg)
+
+    htf_closed, _ = _split_confirmed_and_live(htf)
+    ltf_closed, live_price = _split_confirmed_and_live(ltf)
+    if len(ltf_closed) < 25 or len(htf_closed) < 22:
+        return None
+
+    h_cur, h_prev = htf_closed.iloc[-1], htf_closed.iloc[-2]
+    htf_bull = float(h_cur["close"]) > float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) > float(h_prev["ema_mid"])
+    htf_bear = float(h_cur["close"]) < float(h_cur["ema_mid"]) and float(h_cur["ema_mid"]) < float(h_prev["ema_mid"])
+    if require_htf_ema_align:
+        h_e10 = float(h_cur["ema_fast"])
+        h_e20 = float(h_cur["ema_mid"])
+        h_e60 = float(h_cur["ema_slow"])
+        htf_bull = htf_bull and (h_e10 > h_e20 > h_e60)
+        htf_bear = htf_bear and (h_e10 < h_e20 < h_e60)
+
+    cur, prev = ltf_closed.iloc[-1], ltf_closed.iloc[-2]
+    sig_price = float(cur["close"])
+    atr = float(cur["atr"])
+    vol_ratio = float(cur["volume"]) / max(float(cur["vol_sma"]), 1e-9)
+    rsi = float(cur["rsi"])
+    signal_bar_id = str(cur["ts"]) if "ts" in cur and pd.notna(cur["ts"]) else f"idx_{len(ltf_closed)-1}_{sig_price:.4f}"
+
+    if sig_price <= 0 or live_price <= 0 or atr <= 0:
+        return None
+
+    # 滑点/追高校验：现价偏离信号收盘价过大则放弃追单
+    max_slip = float(s.get("max_entry_slippage_pct", 1.5))
+    body = abs(sig_price - float(cur["open"]))
+    upper_wick = float(cur["high"]) - max(float(cur["open"]), sig_price)
+    lower_wick = min(float(cur["open"]), sig_price) - float(cur["low"])
+    min_sr_atr = float(s.get("min_sr_atr_dist", 1.0))
+    sup, res = _calc_sr(ltf_closed, live_price, atr, min_atr_dist=min_sr_atr)
+
+    if htf_bull:
+        long_pullback = (
+            float(cur["low_3"]) <= float(cur["ema_mid"]) * 1.005
+            and sig_price > float(cur["open"])
+            and sig_price > float(cur["ema_mid"])
+            and sig_price > float(prev["high"])
+            and vol_ratio >= s["pullback_vol_mult"]
+            and 50.0 <= rsi <= 72.0
+        )
+        long_breakout = (
+            sig_price > float(cur["prev_high"])
+            and sig_price > float(cur["open"])
+            and upper_wick <= body * 0.5
+            and vol_ratio >= s["breakout_vol_mult"]
+            and 55.0 <= rsi <= 72.0
+        )
+        if long_breakout or long_pullback:
+            # 防追高过滤：已收盘信号 K 线偏离 EMA10 超过阈值 ATR 倍数则放弃追高
+            if max_ema10_atr_dist is not None:
+                dist_ema10_atr = (sig_price - float(cur["ema_fast"])) / atr
+                if dist_ema10_atr > float(max_ema10_atr_dist):
+                    return None
+            # 双向滑点校验：既不追高，也不在假突破反向暴跌时硬接飞刀
+            if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
+                return None
+            struct_stop = float(cur["swing_low_5"]) - 0.5 * atr
+            # 现价已跌破信号结构止损位，说明突破失效，直接放弃
+            if live_price <= struct_stop:
+                return None
+            raw_stop = max(struct_stop, live_price - s["hard_stop_atr_mult"] * atr)
+            if raw_stop >= live_price * 0.996:
+                raw_stop = live_price - 1.0 * atr
+            if min_stop_pct > 0 and (live_price - raw_stop) / live_price * 100.0 < min_stop_pct:
+                raw_stop = live_price * (1.0 - min_stop_pct / 100.0)
+            if live_price <= raw_stop:
+                return None
+            stop_pct = (live_price - raw_stop) / live_price * 100.0
+            rr = max(res - live_price, 0.0) / max(live_price - raw_stop, 1e-9)
+            if rr < s["min_rr_ratio"]:
+                return None
+
+            tag = "买点B-放量突破" if long_breakout else "买点A-顺势回踩"
+            reason = (
+                f"大周期站稳EMA20多头；{'放量突破近20根高点' if long_breakout else '回踩EMA20企稳放量'}"
+                f"(量比 {vol_ratio:.1f}x，RSI {rsi:.1f})"
+            )
+            return {
+                "side": "long", "tag": tag, "price": live_price, "stop_price": raw_stop,
+                "stop_pct": stop_pct, "atr": atr, "support": sup, "resistance": res,
+                "rr": rr, "reason": reason, "signal_bar_id": signal_bar_id,
+            }
+
+    if allow_short and htf_bear:
+        short_pullback = (
+            float(cur["high_3"]) >= float(cur["ema_mid"]) * 0.995
+            and sig_price < float(cur["open"])
+            and sig_price < float(cur["ema_mid"])
+            and sig_price < float(prev["low"])
+            and vol_ratio >= s["pullback_vol_mult"]
+            and 28.0 <= rsi <= 50.0
+        )
+        short_breakout = (
+            sig_price < float(cur["prev_low"])
+            and sig_price < float(cur["open"])
+            and lower_wick <= body * 0.5
+            and vol_ratio >= s["breakout_vol_mult"]
+            and 28.0 <= rsi <= 45.0
+        )
+        if short_breakout or short_pullback:
+            # 对称防追空过滤：已收盘信号 K 线向下偏离 EMA10 超过阈值 ATR 倍数则放弃追空
+            if max_ema10_atr_dist is not None:
+                dist_ema10_atr = (float(cur["ema_fast"]) - sig_price) / atr
+                if dist_ema10_atr > float(max_ema10_atr_dist):
+                    return None
+            # 双向滑点校验：既不追空，也不在假破位反向暴拉时硬扛空单
+            if abs(live_price - sig_price) / sig_price * 100.0 > max_slip:
+                return None
+            struct_stop = float(cur["swing_high_5"]) + 0.5 * atr
+            # 现价已涨破信号结构止损位，说明破位失效，直接放弃
+            if live_price >= struct_stop:
+                return None
+            raw_stop = min(struct_stop, live_price + s["hard_stop_atr_mult"] * atr)
+            if raw_stop <= live_price * 1.004:
+                raw_stop = live_price + 1.0 * atr
+            if min_stop_pct > 0 and (raw_stop - live_price) / live_price * 100.0 < min_stop_pct:
+                raw_stop = live_price * (1.0 + min_stop_pct / 100.0)
+            if live_price >= raw_stop:
+                return None
+            stop_pct = (raw_stop - live_price) / live_price * 100.0
+            rr = max(live_price - sup, 0.0) / max(raw_stop - live_price, 1e-9)
+            if rr < s["min_rr_ratio"]:
+                return None
+
+            tag = "空点B-放量破位" if short_breakout else "空点A-反弹受阻"
+            reason = (
+                f"大周期位于EMA20下方空头；{'放量跌破近20根低点' if short_breakout else '反弹EMA20受阻放量'}"
+                f"(量比 {vol_ratio:.1f}x，RSI {rsi:.1f})"
+            )
+            return {
+                "side": "short", "tag": tag, "price": live_price, "stop_price": raw_stop,
+                "stop_pct": stop_pct, "atr": atr, "support": sup, "resistance": res,
+                "rr": rr, "reason": reason, "signal_bar_id": signal_bar_id,
+            }
+
+    return None
+
+
+def manage_open_position(
+    portfolio: Dict[str, Any],
+    acc_key: str,
+    symbol: str,
+    df_ltf: pd.DataFrame,
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> None:
+    acc = portfolio[acc_key]
+    pos = acc["positions"].get(symbol)
+    if not pos or len(df_ltf) < 25:
+        return
+
+    _compute_indicators = resolve("compute_indicators", compute_indicators)
+    _split_confirmed_and_live = resolve("split_confirmed_and_live", split_confirmed_and_live)
+    _now_bj = resolve("now_bj", now_bj)
+    _is_a_share_t0_etf = resolve("is_a_share_t0_etf", is_a_share_t0_etf)
+    _calc_sr = resolve("calc_support_resistance", calc_support_resistance)
+    _check_fishtail = resolve("check_fishtail", check_fishtail)
+    _count_trading_days = resolve("count_trading_days", count_trading_days)
+    _calc_pnl = resolve("_calc_trade_pnl_and_fee", _calc_trade_pnl_and_fee)
+    _save_portfolio = resolve("save_portfolio", save_portfolio)
+    _flush_pending = resolve("flush_pending_trades", flush_pending_trades)
+    _send_push = resolve("send_wechat_push", send_wechat_push)
+    _fmt_price = resolve("fmt_price", fmt_price)
+
+    ltf = _compute_indicators(df_ltf, cfg, same_slot_vol=(acc_key == "a_share"))
+    closed_df, price = _split_confirmed_and_live(ltf)
+    if len(closed_df) < 20:
+        return
+    atr = float(closed_df.iloc[-1]["atr"])
+    side, entry_price = pos["side"], float(pos["entry_price"])
+    init_risk, notional, margin_used = float(pos["init_risk"]), float(pos["notional"]), float(pos["margin_used"])
+
+    pnl_ratio = (price - entry_price) / entry_price if side == "long" else (entry_price - price) / entry_price
+    pos["unrealized_pnl"] = round(max(notional * pnl_ratio, -margin_used), 2)
+    pos["last_price"] = price
+    prev_adv = float(pos.get("adverse_price", entry_price))
+    pos["adverse_price"] = min(prev_adv, price) if side == "long" else max(prev_adv, price)
+
+    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    now_dt = _now_bj()
+    hours_held = (now_dt - entry_dt).total_seconds() / 3600.0
+
+    # A 股 T+1 提前拦截（跨境/黄金等 T+0 ETF 放行）：买入当日只更新浮盈与极值，不发保本提示也不平仓
+    is_t0_etf = (acc_key == "a_share") and _is_a_share_t0_etf(symbol, str(pos.get("name", "")))
+    if acc_key == "a_share" and (not is_t0_etf) and entry_dt.date() == now_dt.date():
+        if side == "long":
+            pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+        else:
+            pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+        return
+
+    # 1) 先用“上一轮旧止损价”检查上次扫描后新增的已收盘 K 线是否盘中击穿止损
+    #    （避免把刚上移的新保本/吊灯止损回溯套用到早期历史 K 线导致误平盈利单）
+    old_trail_stop = float(pos["trail_stop"])
+    entry_ms = int(entry_dt.timestamp() * 1000)
+    last_checked_ts = int(pos.get("last_checked_ts") or entry_ms)
+    check_after_ms = max(entry_ms, last_checked_ts)
+    intrabar_hit = False
+    latest_closed_ts = last_checked_ts
+    if "ts" in closed_df.columns and pd.api.types.is_numeric_dtype(closed_df["ts"]):
+        # 统一以 K 线开盘时刻作为基准（东方财富 A 股 60m ts 为收盘时刻，减 1h 对齐为开盘时刻），
+        # last_checked_ts 也存开盘时刻，避免相邻两根 60m K 线（如 10:30 与 11:30）因 > 比较漏检
+        bar_open_ts = (closed_df["ts"] - 3600_000) if acc_key == "a_share" else closed_df["ts"]
+        latest_closed_ts = max(last_checked_ts, int(bar_open_ts.iloc[-1]))
+        new_bars = closed_df[bar_open_ts > check_after_ms]
+        if not new_bars.empty:
+            if side == "long" and float(new_bars["low"].min()) <= old_trail_stop:
+                intrabar_hit = True
+            elif side != "long" and float(new_bars["high"].max()) >= old_trail_stop:
+                intrabar_hit = True
+    pos["last_checked_ts"] = latest_closed_ts
+
+    # 2) 若盘中已触发止损，则不再更新极值与锁盈位（避免反弹后把硬止损误标成移动止盈）
+    s = cfg["strategy"]
+    partial_r = float(s.get("partial_tp_r_mult", 1.2))
+    partial_ratio = min(max(float(s.get("partial_tp_ratio", 0.5)), 0.0), 0.9)
+    be_buf_pct = float(s.get("be_buffer_pct", 0.35)) / 100.0
+    be_lock_r = float(s.get("be_lock_r_mult", 0.25))
+    lock_2r_floor = float(s.get("step_lock_2r_floor", 1.0))
+    lock_3r_floor = float(s.get("step_lock_3r_floor", 2.0))
+    trail_mult_base = float(s.get("trail_atr_mult", 2.0))
+    trail_mult_tight = float(s.get("trail_atr_mult_tight", 1.5))
+
+    just_moved_be = False
+    cur_r = 0.0
+    ext_r = 0.0
+    if not intrabar_hit:
+        if side == "long":
+            pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+            if init_risk > 0:
+                cur_r = (price - entry_price) / init_risk
+                ext_r = (float(pos["extreme_price"]) - entry_price) / init_risk
+            if ext_r >= partial_r:
+                if not pos["be_moved"]:
+                    pos["be_moved"] = True
+                    just_moved_be = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + be_offset)
+            if ext_r >= 2.0 and lock_2r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = max(float(pos["trail_stop"]), entry_price + lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
+            if pos["be_moved"]:
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = max(float(pos["trail_stop"]), float(pos["extreme_price"]) - atr * active_trail_mult)
+            stop_hit = price <= float(pos["trail_stop"])
+        else:
+            pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+            if init_risk > 0:
+                cur_r = (entry_price - price) / init_risk
+                ext_r = (entry_price - float(pos["extreme_price"])) / init_risk
+            if ext_r >= partial_r:
+                if not pos["be_moved"]:
+                    pos["be_moved"] = True
+                    just_moved_be = True
+                be_offset = max(entry_price * be_buf_pct, be_lock_r * init_risk)
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - be_offset)
+            if ext_r >= 2.0 and lock_2r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_2r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 2)
+            if ext_r >= 3.0 and lock_3r_floor > 0:
+                pos["be_moved"] = True
+                pos["trail_stop"] = min(float(pos["trail_stop"]), entry_price - lock_3r_floor * init_risk)
+                pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
+            if pos["be_moved"]:
+                active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
+                pos["trail_stop"] = min(float(pos["trail_stop"]), float(pos["extreme_price"]) + atr * active_trail_mult)
+            stop_hit = price >= float(pos["trail_stop"])
+    else:
+        stop_hit = True
+
+    # 鱼尾检测改用已收盘 K 线（closed_df）
+    min_sr_atr = float(s.get("min_sr_atr_dist", 1.0))
+    sup, res = _calc_sr(closed_df, price, atr, min_atr_dist=min_sr_atr)
+    fishtail_hit, fishtail_reason = _check_fishtail(closed_df, side, res, sup, cfg)
+    fishtail_exit = fishtail_hit and pnl_ratio > 0.015
+
+    # 时间止损：A股/OKX美股按真实工作日计算（扣除周末），币圈按 72 自然小时
+    if pos["market"] in ("a_share", "okx_us_stock"):
+        max_td = int(s.get("max_hold_trading_days_stock", 3))
+        td_held = _count_trading_days(entry_dt, now_dt, market=pos["market"])
+        time_stop_hit = (td_held >= max_td) and (not pos["be_moved"])
+        time_label = f"满{max_td}个交易日未脱离成本"
+    else:
+        max_h = int(s.get("max_hold_hours_crypto", 72))
+        time_stop_hit = (hours_held >= max_h) and (not pos["be_moved"])
+        time_label = f"满{max_h}h未脱离成本"
+
+    exit_category = None
+    exit_reason = None
+    if fishtail_exit:
+        exit_category = "鱼尾止盈"
+        exit_reason = f"鱼尾止盈({fishtail_reason})"
+    elif stop_hit:
+        exit_category = "吊灯移动止盈" if pos["be_moved"] else "初始硬止损"
+        exit_reason = exit_category
+    elif time_stop_hit:
+        exit_category = "时间止损"
+        exit_reason = f"{time_label}(时间止损)"
+
+    # 若未触发全仓平仓：优先处理 1.2R 分批止盈（先平半仓落袋，剩余仓位用真保本+阶梯吊灯博趋势）
+    if not exit_reason:
+        can_partial = (
+            (not intrabar_hit)
+            and (not pos.get("partial_tp_done", False))
+            and partial_ratio > 0.0
+            and cur_r >= partial_r
+            and pnl_ratio > 0.0
+        )
+        if can_partial:
+            close_notional = round(notional * partial_ratio, 2)
+            close_margin = round(margin_used * partial_ratio, 2)
+            rem_notional = round(notional - close_notional, 2)
+            rem_margin = round(margin_used - close_margin, 2)
+            min_rem_ok = (rem_notional >= 3000.0) if acc_key == "a_share" else (rem_margin >= 50.0)
+            if min_rem_ok and close_notional > 0 and close_margin > 0:
+                p_gross, p_fee, p_net, p_rom, unit = _calc_pnl(
+                    acc_key, symbol, pos, close_notional, close_margin, pnl_ratio, cfg
+                )
+                pct_int = int(round(partial_ratio * 100))
+                p_reason = f"分批止盈({partial_r:.1f}R平{pct_int}%)"
+                p_row = {
+                    "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|partial",
+                    "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
+                    "symbol": symbol, "name": pos["name"], "side": side, "entry_tag": pos["entry_tag"],
+                    "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"), "entry_price": round(entry_price, 6),
+                    "exit_price": round(price, 6), "leverage": pos["leverage"], "notional": close_notional,
+                    "margin_used": close_margin, "hold_hours": round(hours_held, 1),
+                    "exit_category": "分批止盈", "exit_reason": p_reason,
+                    "gross_pnl": round(p_gross, 2), "fee": round(p_fee, 2), "net_pnl": p_net,
+                    "return_on_margin_pct": p_rom, "entry_rr": pos.get("entry_rr", ""),
+                }
+                acc["cash"] = round(float(acc["cash"]) + close_margin + p_net, 2)
+                acc["realized_pnl"] = round(float(acc["realized_pnl"]) + p_net, 2)
+                pos["notional"] = rem_notional
+                pos["margin_used"] = rem_margin
+                pos["unrealized_pnl"] = round(max(rem_notional * pnl_ratio, -rem_margin), 2)
+                pos["partial_tp_done"] = True
+                pos["be_moved"] = True
+                portfolio.setdefault("pending_trades", []).append(p_row)
+                _save_portfolio(portfolio)
+                _flush_pending(portfolio)
+
+                side_txt = "多单" if side == "long" else "空单"
+                _send_push(
+                    f"【分批止盈+锁盈】{pos['name']} ({symbol}) {side_txt}",
+                    [
+                        f"- **触发条件**：{p_reason}（当前浮盈 `+{pnl_ratio*100:.2f}%` / `{cur_r:.2f}R`）",
+                        f"- **半仓落袋**：净盈亏 **`{'+' if p_net >= 0 else ''}{p_net:.2f} {unit}`**（保证金收益 `{p_rom:+.2f}%`，已扣税费）",
+                        f"- **剩余仓位**：名义 `{rem_notional:.0f} {unit}`｜止损已锁至 **`{_fmt_price(pos['trail_stop'])}`**（覆盖手续费与滑点，开启阶梯移动止盈）",
+                    ],
+                    portfolio=portfolio,
+                )
+                return
+
+        if just_moved_be:
+            _save_portfolio(portfolio)
+            side_txt = "多单" if side == "long" else "空单"
+            _send_push(
+                f"【{partial_r:.1f}R锁盈提醒】{pos['name']} ({symbol}) {side_txt}",
+                [
+                    f"- **当前价**：`{_fmt_price(price)}`（浮盈 `+{pnl_ratio*100:.2f}%` / `{cur_r:.2f}R`）",
+                    f"- **动作建议**：已达 {partial_r:.1f}R 利润，止损已移至 **`{_fmt_price(pos['trail_stop'])}`**（覆盖手续费），开启阶梯移动止盈。",
+                ],
+                portfolio=portfolio,
+            )
+        return
+
+    # 若由盘中破止损触发（且后续反弹），按止损价与现价中更差者结算（既还原真实止损价，也保留跳空滑点）
+    exit_price = price
+    if intrabar_hit and exit_category in ("初始硬止损", "吊灯移动止盈"):
+        exit_price = min(price, old_trail_stop) if side == "long" else max(price, old_trail_stop)
+        pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
+
+    # 结算盈亏（含 ETF 免印花税 + 逐仓穿仓封底 -margin_used）
+    gross_pnl, fee, net_pnl, ret_margin_pct, unit = _calc_pnl(
+        acc_key, symbol, pos, notional, margin_used, pnl_ratio, cfg
+    )
+    trade_row = {
+        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}",
+        "close_time": now_dt.strftime("%Y-%m-%d %H:%M"), "market": pos["market"],
+        "symbol": symbol, "name": pos["name"], "side": side, "entry_tag": pos["entry_tag"],
+        "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"), "entry_price": round(entry_price, 6),
+        "exit_price": round(exit_price, 6), "leverage": pos["leverage"], "notional": notional,
+        "margin_used": margin_used, "hold_hours": round(hours_held, 1),
+        "exit_category": exit_category, "exit_reason": exit_reason,
+        "gross_pnl": round(gross_pnl, 2), "fee": round(fee, 2), "net_pnl": net_pnl,
+        "return_on_margin_pct": ret_margin_pct, "entry_rr": pos.get("entry_rr", ""),
+    }
+    acc["cash"] = round(float(acc["cash"]) + margin_used + net_pnl, 2)
+    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net_pnl, 2)
+    del acc["positions"][symbol]
+    closed_this_run.add(symbol)
+    portfolio.setdefault("pending_trades", []).append(trade_row)
+    _save_portfolio(portfolio)
+    _flush_pending(portfolio)
+
+    side_cn = "多单" if side == "long" else "空单"
+    _send_push(
+        f"【卖出/平仓】{pos['name']} ({symbol}) {side_cn}",
+        [
+            f"- **触发原因**：{exit_reason}",
+            f"- **价格变化**：入场 `{_fmt_price(entry_price)}` → 结算价 `{_fmt_price(exit_price)}`（现价 `{_fmt_price(price)}`，持仓 `{hours_held:.1f}` 小时）",
+            f"- **模拟盘结算**：净盈亏 **`{'+' if net_pnl >= 0 else ''}{net_pnl:.2f} {unit}`**（保证金收益率 `{ret_margin_pct:+.2f}%`，已扣税费）",
+            f"- **累计已实现**：`{acc['realized_pnl']:+.2f} {unit}`｜可用资金 `{acc['cash']:.2f} {unit}`",
+        ],
+        portfolio=portfolio,
+    )
+
+
+def open_paper_position(
+    portfolio: Dict[str, Any], acc_key: str, market: str, symbol: str,
+    name: str, source_tag: str, sig: Dict[str, Any], cfg: Dict[str, Any],
+    asset_type: str = "perp",
+) -> bool:
+    acc = portfolio[acc_key]
+    if symbol in acc["positions"]:
+        return False
+
+    # 同一根信号 K 线去重（防止 30 分钟后或刚止损后按同一根旧 K 线重复建仓）
+    if portfolio.get("signal_history", {}).get(symbol) == sig["signal_bar_id"]:
+        return False
+
+    if acc_key == "a_share":
+        sizing = resolve("size_a_share_position", size_a_share_position)(portfolio, sig["stop_pct"], cfg)
+        unit = "元"
+    else:
+        sizing = resolve("size_okx_position", size_okx_position)(portfolio, market, sig["stop_pct"], cfg)
+        unit = "USDT"
+    if not sizing:
+        return False
+
+    _now_bj = resolve("now_bj", now_bj)
+    _time = resolve("time", time)
+    _fmt_price = resolve("fmt_price", fmt_price)
+
+    price, stop_price = sig["price"], sig["stop_price"]
+    init_risk = abs(price - stop_price)
+    partial_r = float(cfg["strategy"].get("partial_tp_r_mult", 1.2))
+    tp_target = price + init_risk * partial_r if sig["side"] == "long" else price - init_risk * partial_r
+
+    acc["cash"] = round(float(acc["cash"]) - sizing["margin_used"], 2)
+    acc["positions"][symbol] = {
+        "market": market, "name": name, "asset_type": asset_type,
+        "side": sig["side"], "entry_tag": sig["tag"],
+        "entry_time": _now_bj().isoformat(), "last_checked_ts": int(_time.time() * 1000), "entry_price": price, "last_price": price,
+        "extreme_price": price, "adverse_price": price, "init_stop": stop_price, "trail_stop": stop_price,
+        "init_risk": init_risk, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
+        "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
+        "unrealized_pnl": 0.0, "entry_rr": round(sig["rr"], 2),
+    }
+    portfolio.setdefault("signal_history", {})[symbol] = sig["signal_bar_id"]
+    # 立即落盘，防止后半段异常导致丢账重复开仓
+    resolve("save_portfolio", save_portfolio)(portfolio)
+
+    side_cn = "做多" if sig["side"] == "long" else "做空"
+    mkt_cn = {"a_share": "A股", "okx_us_stock": "OKX美股", "okx_crypto": "OKX币圈"}[market]
+    if acc_key == "a_share":
+        t_rule = "T+0 跨境/商品ETF，支持当日止损止盈" if resolve("is_a_share_t0_etf", is_a_share_t0_etf)(symbol, name) else "现货 T+1，当日不可卖出、硬止损需次日执行，请注意隔夜跳空风险"
+        pos_line = f"- **建议仓位**：总资金 **`{sizing['weight_pct']}%`**（约 `{sizing['notional']:.0f} 元`，{t_rule}）"
+    else:
+        pos_line = (
+            f"- **建议仓位**：名义仓位 **`{sizing['notional_pct']}%`**（`{sizing['notional']:.0f} U`）"
+            f"｜建议 **逐仓 `{int(sizing['leverage'])}x`**（占用保证金 `{sizing['margin_pct']}%` / `{sizing['margin_used']:.0f} U`）"
+        )
+
+    resolve("send_wechat_push", send_wechat_push)(
+        f"【{mkt_cn}·{side_cn}】{name} ({symbol})｜{sig['tag']}",
+        [
+            f"- **来源分类**：{source_tag}",
+            f"- **触发原因**：{sig['reason']}",
+            f"- **支撑与压力**：支撑 `{_fmt_price(sig['support'])}`｜压力 `{_fmt_price(sig['resistance'])}`｜盈亏比 **`{sig['rr']:.2f} : 1`**",
+            pos_line,
+            f"- **风控执行**：现价 `{_fmt_price(price)}`｜硬止损 **`{_fmt_price(stop_price)}`**（`-{sig['stop_pct']:.2f}%`，预计风险 `{sizing['risk_money']:.1f} {unit}`，不含跳空滑点）｜{partial_r:.1f}R分批锁盈位 `{_fmt_price(tp_target)}`",
+            f"- **模拟盘回执**：已建仓｜当前持仓 `{len(acc['positions'])}` 笔｜可用 `{acc['cash']:.1f} {unit}`",
+        ],
+        portfolio=portfolio,
+    )
+    return True
+
+
+# ==================== v5 新增：美股双周日线动量轮动 & A 股大盘防守/RS 过滤 ====================
+def _close_us_rotation_position(
+    portfolio: Dict[str, Any],
+    symbol: str,
+    exit_price: float,
+    reason: str,
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> None:
+    acc = portfolio["okx"]
+    pos = acc["positions"].get(symbol)
+    if not pos or exit_price <= 0:
+        return
+    entry_price = float(pos["entry_price"])
+    notional = float(pos["notional"])
+    margin_used = float(pos["margin_used"])
+    side = pos.get("side", "long")
+    pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
+    gross, fee, net, rom, unit = resolve("_calc_trade_pnl_and_fee", _calc_trade_pnl_and_fee)(
+        "okx", symbol, pos, notional, margin_used, pnl_ratio, cfg
+    )
+    now_dt = resolve("now_bj", now_bj)()
+    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
+    row = {
+        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|rot",
+        "close_time": now_dt.strftime("%Y-%m-%d %H:%M"),
+        "market": "okx_us_stock",
+        "symbol": symbol,
+        "name": pos["name"],
+        "side": side,
+        "entry_tag": pos.get("entry_tag", "US-D4动量轮动"),
+        "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"),
+        "entry_price": round(entry_price, 6),
+        "exit_price": round(exit_price, 6),
+        "leverage": pos.get("leverage", 1),
+        "notional": notional,
+        "margin_used": margin_used,
+        "hold_hours": round(hours_held, 1),
+        "exit_category": "动量轮动换仓",
+        "exit_reason": reason,
+        "gross_pnl": round(gross, 2),
+        "fee": round(fee, 2),
+        "net_pnl": net,
+        "return_on_margin_pct": rom,
+        "entry_rr": "",
+    }
+    acc["cash"] = round(float(acc["cash"]) + margin_used + net, 2)
+    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net, 2)
+    del acc["positions"][symbol]
+    closed_this_run.add(symbol)
+    portfolio.setdefault("pending_trades", []).append(row)
+    resolve("save_portfolio", save_portfolio)(portfolio)
+    resolve("flush_pending_trades", flush_pending_trades)(portfolio)
+    _fmt_price = resolve("fmt_price", fmt_price)
+    resolve("send_wechat_push", send_wechat_push)(
+        f"【美股动量轮动平仓】{pos['name']} ({symbol})",
+        [
+            f"- **原因**：{reason}",
+            f"- **入场 / 平仓价**：`{_fmt_price(entry_price)}` → `{_fmt_price(exit_price)}`",
+            f"- **净盈亏**：**`{'+' if net >= 0 else ''}{net:.2f} {unit}`**（收益率 `{rom:+.2f}%`，已扣手续费）",
+        ],
+        portfolio=portfolio,
+    )
+
+
+def run_us_stock_daily_rotation(
+    portfolio: Dict[str, Any],
+    us_targets: List[Tuple[str, str]],
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> None:
+    """
+    v5 美股双周日线横截面动量轮动（US-D4-MomRot, 1x 纯做多）：
+    - 仅在美股常规盘窗口内且距离上次调仓 >= 10 个美股交易日时执行调仓；
+    - SPY 日线收盘 > EMA60：等权持有 60 日风险调整动量（ret60 / vol20）前 K 强股（要求 ret60 > 0 且 close > EMA20）；
+    - SPY 日线收盘 <= EMA60：全仓退出美股轮动持仓，空仓防守。
+    - 非调仓日仅刷新持仓盯市浮盈浮亏，不做小时级噪声止损。
+    """
+    _fetch_okx = resolve("fetch_okx_candles", fetch_okx_candles)
+    _is_us_entry = resolve("is_us_stock_entry_time", is_us_stock_entry_time)
+    _now_ny = resolve("now_ny", now_ny)
+    _now_bj = resolve("now_bj", now_bj)
+    _count_td = resolve("count_trading_days", count_trading_days)
+    _extract_base = resolve("extract_okx_base", extract_okx_base)
+    _fetch_us_daily = resolve("_fetch_us_daily_for_rotation", _fetch_us_daily_for_rotation)
+    _close_us_rot = resolve("_close_us_rotation_position", _close_us_rotation_position)
+    _calc_eq = resolve("calc_account_equity", calc_account_equity)
+    _send_push = resolve("send_wechat_push", send_wechat_push)
+    _save_pf = resolve("save_portfolio", save_portfolio)
+    _fmt_price = resolve("fmt_price", fmt_price)
+    _time = resolve("time", time)
+
+    acc = portfolio["okx"]
+    s = cfg["strategy"]
+    top_k = int(s.get("us_rot_top_k", 3))
+    rebal_td = int(s.get("us_rot_rebalance_trading_days", 10))
+    rot_lev = float(s.get("us_rot_leverage", 1.0))
+    lb_days = int(s.get("us_rot_lookback_days", 60))
+    vol_days = int(s.get("us_rot_vol_days", 20))
+    spy_ema_len = int(s.get("us_rot_spy_ema_len", 60))
+
+    # 1) 刷新现有美股持仓的盯市浮盈浮亏
+    us_open_syms = [
+        sym for sym, p in acc["positions"].items()
+        if str(p.get("market") or "") == "okx_us_stock"
+    ]
+    live_px_cache: Dict[str, float] = {}
+    for sym in us_open_syms:
+        try:
+            df_1h = _fetch_okx(sym, bar="1H", limit=5)
+            if df_1h is not None and len(df_1h) > 0:
+                px = float(df_1h.iloc[-1]["close"])
+                live_px_cache[sym] = px
+                pos = acc["positions"][sym]
+                pos["last_price"] = px
+                ep = float(pos["entry_price"])
+                pnl_r = (px - ep) / ep if pos.get("side", "long") == "long" else (ep - px) / ep
+                pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
+        except Exception as exc:
+            print(f"[美股轮动盯市跳过] {sym}: {exc}")
+        _time.sleep(0.1)
+
+    if not _is_us_entry(cfg):
+        return
+
+    dt_ny_now = _now_ny()
+    today_ny_str = dt_ny_now.date().isoformat()
+    last_rebal_str = portfolio.get("us_rot_last_rebalance_date")
+    if last_rebal_str:
+        try:
+            last_dt = datetime.fromisoformat(last_rebal_str).replace(tzinfo=NY_TZ)
+            td_since = _count_td(last_dt, dt_ny_now, market="okx_us_stock")
+            if td_since < rebal_td:
+                print(f"[美股动量轮动] 距上次调仓({last_rebal_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
+                return
+        except Exception:
+            pass
+
+    print(f"[美股动量轮动] 触发双周调仓评估（Top {top_k}, 杠杆 {rot_lev:.1f}x）...")
+    spy_inst = next((inst for inst, _ in us_targets if _extract_base(inst) == "SPY"), "SPY-USDT-SWAP")
+    df_spy, _ = _fetch_us_daily(spy_inst, "SPY")
+    if df_spy is None or len(df_spy) < spy_ema_len + 2:
+        print("[美股动量轮动告警] 无法获取完整 SPY 日线数据，本轮跳过调仓（Fail-Safe）。")
+        return
+
+    spy_ema = float(df_spy["close"].ewm(span=spy_ema_len, adjust=False).mean().iloc[-1])
+    spy_close = float(df_spy["close"].iloc[-1])
+    spy_healthy = spy_close > spy_ema
+    print(f"[美股动量轮动] SPY 日线收盘 {spy_close:.2f} vs EMA{spy_ema_len} {spy_ema:.2f} -> {'多头开启' if spy_healthy else '防守空仓'}")
+
+    target_entries: List[Tuple[str, str, float, float]] = []  # (inst_id, ticker, live_px, score)
+    if spy_healthy:
+        for inst_id, _ in us_targets:
+            ticker = _extract_base(inst_id)
+            if ticker in ("SPY", "QQQ"):
+                continue
+            df_d, live_px = _fetch_us_daily(inst_id, ticker)
+            if df_d is None or live_px is None or len(df_d) < lb_days + 2:
+                continue
+            c = df_d["close"].astype(float)
+            ret60 = float(c.iloc[-1] / c.iloc[-1 - lb_days] - 1.0)
+            vol20 = float(c.pct_change().tail(vol_days).std())
+            ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
+            if ret60 > 0 and float(c.iloc[-1]) > ema20 and vol20 > 1e-9:
+                score = ret60 / vol20
+                target_entries.append((inst_id, ticker, live_px, score))
+            _time.sleep(0.1)
+        target_entries.sort(key=lambda x: x[3], reverse=True)
+        target_entries = target_entries[:top_k]
+
+    target_syms = {x[0] for x in target_entries}
+    # 2) 平掉不在目标清单中的美股持仓
+    for sym in list(us_open_syms):
+        if sym not in target_syms:
+            px = live_px_cache.get(sym)
+            if px is None:
+                df_tmp = _fetch_okx(sym, bar="1H", limit=2)
+                px = float(df_tmp.iloc[-1]["close"]) if df_tmp is not None and len(df_tmp) > 0 else float(acc["positions"][sym].get("last_price", 0))
+            reason = "SPY跌破EMA60触发空仓防守" if not spy_healthy else "双周动量排名跌出Top3"
+            _close_us_rot(portfolio, sym, px, reason, cfg, closed_this_run)
+
+    # 3) 建仓新入选的强动量美股（1x 等权，受单仓保证金上限约束）
+    eq = _calc_eq(acc)
+    max_single_pct = float(cfg["accounts"]["okx"].get("max_single_margin_pct", 20.0)) / 100.0
+    slot_margin = round(min(eq * max_single_pct, (eq * 0.60) / max(top_k, 1)), 2)
+
+    for inst_id, ticker, live_px, score in target_entries:
+        if inst_id in acc["positions"]:
+            continue
+        if float(acc["cash"]) < slot_margin or slot_margin < 50.0:
+            print(f"[美股动量轮动] 可用保证金不足（cash={acc['cash']:.1f} < {slot_margin:.1f}），跳过 {ticker}")
+            continue
+        notional = round(slot_margin * rot_lev, 2)
+        acc["cash"] = round(float(acc["cash"]) - slot_margin, 2)
+        now_iso = _now_bj().isoformat(timespec="seconds")
+        acc["positions"][inst_id] = {
+            "market": "okx_us_stock",
+            "symbol": inst_id,
+            "name": ticker,
+            "asset_type": "perp",
+            "side": "long",
+            "entry_tag": "US-D4双周动量轮动",
+            "source_tag": "US-D4-MomRot",
+            "entry_time": now_iso,
+            "entry_price": round(live_px, 6),
+            "last_price": round(live_px, 6),
+            "stop_price": round(live_px * 0.85, 6),
+            "trail_stop": round(live_px * 0.85, 6),
+            "init_risk": round(live_px * 0.15, 6),
+            "extreme_price": round(live_px, 6),
+            "be_moved": False,
+            "partial_tp_done": True,
+            "step_lock_level": 0,
+            "leverage": rot_lev,
+            "notional": notional,
+            "margin_used": slot_margin,
+            "unrealized_pnl": 0.0,
+            "entry_rr": f"Score:{score:.1f}",
+            "last_checked_ts": int(_time.time() * 1000),
+        }
+        _send_push(
+            f"【美股动量轮动建仓】{ticker} ({inst_id}) 多单",
+            [
+                f"- **策略**：v5 双周风险调整动量 Top {top_k}（夏普动量得分 `{score:.2f}`，SPY 站上 EMA{spy_ema_len}）",
+                f"- **成交参考价**：`{_fmt_price(live_px)}`｜**名义仓位**：`{notional:.0f} USDT`（`{rot_lev:.1f}x` 保证金 `{slot_margin:.0f} USDT`）",
+            ],
+            portfolio=portfolio,
+        )
+
+    portfolio["us_rot_last_rebalance_date"] = today_ny_str
+    _save_pf(portfolio)
+    print(f"[美股动量轮动] 本轮调仓完成，目标持仓：{[x[1] for x in target_entries]}")
+
+
+def evaluate_a_share_market_gate_and_rs(
+    a_targets: List[Dict[str, str]],
+    cfg: Dict[str, Any],
+) -> Tuple[bool, List[Tuple[Dict[str, str], pd.DataFrame, pd.DataFrame]]]:
+    """
+    v5 A 股大盘防守门控（沪深300 > EMA20 且 池内宽度 >= 40%）与 20 日横截面 RS 前 30% 筛选。
+    一次性拉取并缓存 K 线，避免重复请求外部接口。
+    """
+    _fetch_a_klines = resolve("fetch_a_share_klines", fetch_a_share_klines)
+    _compute_indicators = resolve("compute_indicators", compute_indicators)
+    _split_confirmed = resolve("split_confirmed_and_live", split_confirmed_and_live)
+    _time = resolve("time", time)
+
+    s = cfg["strategy"]
+    enable_gate = bool(s.get("enable_a_share_market_gate", True))
+    enable_rs = bool(s.get("enable_a_share_rs_filter", True))
+    bench_code = str(s.get("a_share_benchmark_code", "510300"))
+    min_breadth = float(s.get("a_share_breadth_min", 0.40))
+    rs_lb = int(s.get("a_share_rs_lookback_days", 20))
+    rs_top_pct = float(s.get("a_share_rs_top_pct", 0.30))
+
+    bench_ret20: Optional[float] = None
+    bench_bull = True
+    if enable_gate or enable_rs:
+        df_b_d, _ = _fetch_a_klines(bench_code, "etf")
+        if df_b_d is None or len(df_b_d) < max(25, rs_lb + 2):
+            print(f"[A股防守门控告警] 无法拉取基准 {bench_code} 日线，安全起见本轮暂停 A 股新开仓（Fail-Safe）。")
+            return False, []
+        b_ind = _compute_indicators(df_b_d, cfg)
+        b_closed, _ = _split_confirmed(b_ind)
+        if len(b_closed) < rs_lb + 1:
+            return False, []
+        b_close = float(b_closed.iloc[-1]["close"])
+        b_ema20 = float(b_closed.iloc[-1]["ema_mid"])
+        bench_bull = b_close > b_ema20
+        bench_ret20 = float(b_closed.iloc[-1]["close"] / b_closed.iloc[-1 - rs_lb]["close"] - 1.0)
+        print(f"[A股防守门控] 基准 {bench_code} 收盘 {b_close:.3f} vs EMA20 {b_ema20:.3f}（20日涨跌 {bench_ret20*100:+.2f}%）")
+
+    fetched: List[Tuple[Dict[str, str], pd.DataFrame, pd.DataFrame, bool, Optional[float]]] = []
+    for item in a_targets:
+        try:
+            df_daily, df_ltf = _fetch_a_klines(item["code"], item["asset_type"])
+            if df_daily is not None and df_ltf is not None and len(df_daily) >= max(25, rs_lb + 2):
+                d_ind = _compute_indicators(df_daily, cfg)
+                d_closed, _ = _split_confirmed(d_ind)
+                if len(d_closed) >= rs_lb + 1:
+                    above_ema20 = float(d_closed.iloc[-1]["close"]) > float(d_closed.iloc[-1]["ema_mid"])
+                    ret20 = float(d_closed.iloc[-1]["close"] / d_closed.iloc[-1 - rs_lb]["close"] - 1.0)
+                    exc = (ret20 - bench_ret20) if bench_ret20 is not None else None
+                    fetched.append((item, df_daily, df_ltf, above_ema20, exc))
+        except Exception as exc_e:
+            print(f"[A股扫描异常跳过] {item['code']}: {exc_e}")
+        _time.sleep(0.2)
+
+    if not fetched:
+        return False, []
+
+    breadth = sum(1 for x in fetched if x[3]) / len(fetched)
+    print(f"[A股防守门控] 池内有效 {len(fetched)} 只｜站上日线EMA20宽度 {breadth*100:.1f}%（阈值 {min_breadth*100:.0f}%）")
+    if enable_gate and ((not bench_bull) or (breadth < min_breadth)):
+        print("[A股防守门控] 大盘趋势或市场宽度未达标，本轮空仓防守，跳过所有 A 股新开仓。")
+        return False, []
+
+    if enable_rs:
+        valid_rs = [x for x in fetched if x[4] is not None]
+        valid_rs.sort(key=lambda x: float(x[4]), reverse=True)
+        keep_n = max(1, int(math.ceil(len(valid_rs) * rs_top_pct)))
+        selected = [(x[0], x[1], x[2]) for x in valid_rs[:keep_n] if float(x[4]) > 0.0]
+        print(f"[A股RS筛选] 20日跑赢基准且排名前 {rs_top_pct*100:.0f}% 入选 {len(selected)}/{len(valid_rs)} 只。")
+        return True, selected
+
+    return True, [(x[0], x[1], x[2]) for x in fetched]
+
+
+# ==================== v6 新增：A 股双桶日线动量轮动（50%核心ETF双周 + 50%卫星龙头月度·同行业限1） ====================
+def _close_a_share_rotation_position(
+    portfolio: Dict[str, Any],
+    symbol: str,
+    exit_price: float,
+    reason: str,
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> bool:
+    """
+    平掉单笔 A 股日线轮动持仓：
+    - 严格遵守 A 股 T+1（非 T+0 ETF 买入当日不可卖出，标记 pending_rot_exit 顺延至次交易日执行）；
+    - 精确扣除买入万2.5 + 个股卖出万7.5 / ETF卖出万2.5，落盘 trades_history.csv（exit_category="动量轮动换仓"）并微信推送。
+    返回 True 表示已实际平仓，False 表示被 T+1 拦截或无效跳过。
+    """
+    acc = portfolio["a_share"]
+    pos = acc["positions"].get(symbol)
+    if not pos or exit_price <= 0:
+        return False
+
+    now_dt = resolve("now_bj", now_bj)()
+    entry_dt = datetime.fromisoformat(pos["entry_time"])
+    is_t0_etf = resolve("is_a_share_t0_etf", is_a_share_t0_etf)(symbol, str(pos.get("name", "")))
+    if (not is_t0_etf) and entry_dt.date() >= now_dt.date():
+        pos["pending_rot_exit"] = reason
+        resolve("save_portfolio", save_portfolio)(portfolio)
+        print(f"[A股动量轮动T+1拦截] {pos.get('name', symbol)} ({symbol}) 买入当日不可卖出，原因「{reason}」已标记顺延至次交易日执行。")
+        return False
+
+    entry_price = float(pos["entry_price"])
+    notional = float(pos["notional"])
+    margin_used = float(pos["margin_used"])
+    pnl_ratio = (exit_price - entry_price) / entry_price
+    gross, fee, net, rom, unit = resolve("_calc_trade_pnl_and_fee", _calc_trade_pnl_and_fee)(
+        "a_share", symbol, pos, notional, margin_used, pnl_ratio, cfg
+    )
+    hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
+    row = {
+        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|arot",
+        "close_time": now_dt.strftime("%Y-%m-%d %H:%M"),
+        "market": "a_share",
+        "symbol": symbol,
+        "name": pos["name"],
+        "side": "long",
+        "entry_tag": pos.get("entry_tag", A_ROT_CORE_ENTRY),
+        "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"),
+        "entry_price": round(entry_price, 6),
+        "exit_price": round(exit_price, 6),
+        "leverage": 1.0,
+        "notional": notional,
+        "margin_used": margin_used,
+        "hold_hours": round(hours_held, 1),
+        "exit_category": "动量轮动换仓",
+        "exit_reason": reason,
+        "gross_pnl": round(gross, 2),
+        "fee": round(fee, 2),
+        "net_pnl": net,
+        "return_on_margin_pct": rom,
+        "entry_rr": "",
+    }
+    acc["cash"] = round(float(acc["cash"]) + margin_used + net, 2)
+    acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net, 2)
+    del acc["positions"][symbol]
+    closed_this_run.add(symbol)
+    portfolio.setdefault("pending_trades", []).append(row)
+    resolve("save_portfolio", save_portfolio)(portfolio)
+    resolve("flush_pending_trades", flush_pending_trades)(portfolio)
+    _fmt_price = resolve("fmt_price", fmt_price)
+    resolve("send_wechat_push", send_wechat_push)(
+        f"【A股动量轮动平仓】{pos['name']} ({symbol})",
+        [
+            f"- **桶别**：{pos.get('entry_tag', 'A股日线动量轮动')}",
+            f"- **原因**：{reason}",
+            f"- **入场 / 平仓价**：`{_fmt_price(entry_price)}` → `{_fmt_price(exit_price)}`",
+            f"- **净盈亏**：**`{'+' if net >= 0 else ''}{net:.2f} {unit}`**（收益率 `{rom:+.2f}%`，已扣真实税费）",
+        ],
+        portfolio=portfolio,
+    )
+    return True
+
+
+def run_a_share_dual_daily_rotation(
+    portfolio: Dict[str, Any],
+    cfg: Dict[str, Any],
+    closed_this_run: Set[str],
+) -> None:
+    """
+    v6 A 股双桶日线动量轮动（50% 核心 ETF 双周轮动 + 50% 卫星龙头月度轮动·同行业限 1 只）：
+    - 始终刷新现有 A 股轮动持仓盯市浮盈浮亏（不走旧 60m 短线止损逻辑）；
+    - 仅在 A 股开仓窗口（09:45–14:45）执行 T+1 顺延平仓与双桶独立调仓检查；
+    - 两桶独立记录调仓日期（a_rot_etf_last_rebalance_date / a_rot_stock_last_rebalance_date）；
+    - 共用 510300 > EMA60 大盘防守门控，跌破则全仓退出两桶轮动持仓（严格 T+1，买入当日顺延次日清仓）。
+    """
+    _fetch_a_daily = resolve("_fetch_a_share_daily_for_rotation", _fetch_a_share_daily_for_rotation)
+    _is_a_rot = resolve("is_a_share_rotation_position", is_a_share_rotation_position)
+    _is_a_entry = resolve("is_a_share_entry_time", is_a_share_entry_time)
+    _close_a_rot = resolve("_close_a_share_rotation_position", _close_a_share_rotation_position)
+    _now_bj = resolve("now_bj", now_bj)
+    _count_td = resolve("count_trading_days", count_trading_days)
+    _select_top_k = resolve("_select_a_share_bucket_top_k", _select_a_share_bucket_top_k)
+    _calc_eq = resolve("calc_account_equity", calc_account_equity)
+    _send_push = resolve("send_wechat_push", send_wechat_push)
+    _save_pf = resolve("save_portfolio", save_portfolio)
+    _fmt_price = resolve("fmt_price", fmt_price)
+    _time = resolve("time", time)
+
+    acc = portfolio["a_share"]
+    s = cfg["strategy"]
+    pools = cfg.get("a_share_rotation_pools") or {}
+    core_pool: List[Dict[str, str]] = list(pools.get("core_etfs") or [])
+    sat_pool: List[Dict[str, str]] = list(pools.get("sat_stocks") or [])
+
+    bench_code = str(s.get("a_rot_benchmark_code", "510300"))
+    bench_ema_len = int(s.get("a_rot_bench_ema_len", 60))
+    lb_days = int(s.get("a_rot_lookback_days", 60))
+    vol_days = int(s.get("a_rot_vol_days", 20))
+
+    core_weight = float(s.get("a_rot_core_weight", 0.50))
+    core_top_k = int(s.get("a_rot_core_top_k", 3))
+    core_rebal_td = int(s.get("a_rot_core_rebalance_trading_days", 10))
+
+    sat_weight = float(s.get("a_rot_sat_weight", 0.50))
+    sat_top_k = int(s.get("a_rot_sat_top_k", 2))
+    sat_rebal_td = int(s.get("a_rot_sat_rebalance_trading_days", 20))
+    sat_max_per_sector = int(s.get("a_rot_sat_max_per_sector", 1))
+
+    # 1) 刷新所有 A 股轮动持仓的盯市浮盈浮亏（保留本轮 K 线缓存避免重复请求）
+    kline_cache: Dict[str, Tuple[Optional[pd.DataFrame], Optional[float]]] = {}
+
+    def _get_daily_and_px(code: str, asset_type: str) -> Tuple[Optional[pd.DataFrame], Optional[float]]:
+        if code not in kline_cache:
+            try:
+                kline_cache[code] = _fetch_a_daily(code, asset_type)
+            except Exception as exc:
+                print(f"[A股轮动拉取跳过] {code}: {exc}")
+                kline_cache[code] = (None, None)
+            _time.sleep(0.15)
+        return kline_cache[code]
+
+    rot_open_syms = [sym for sym, p in acc["positions"].items() if _is_a_rot(p)]
+    for sym in rot_open_syms:
+        pos = acc["positions"][sym]
+        atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
+        _, px = _get_daily_and_px(sym, atype)
+        if px is not None and px > 0:
+            pos["last_price"] = round(px, 6)
+            ep = float(pos["entry_price"])
+            if ep > 0:
+                pnl_r = (px - ep) / ep
+                pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
+
+    if not _is_a_entry():
+        return
+
+    # 2) 优先清算上一交易日因 T+1 拦截顺延的待平仓轮动持仓
+    for sym in list(rot_open_syms):
+        pos = acc["positions"].get(sym)
+        if not pos or not pos.get("pending_rot_exit"):
+            continue
+        atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
+        _, px = _get_daily_and_px(sym, atype)
+        exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
+        _close_a_rot(portfolio, sym, exit_px, str(pos["pending_rot_exit"]), cfg, closed_this_run)
+
+    # 3) 检查核心桶（10d）与卫星桶（20d）各自的独立调仓周期
+    dt_bj_now = _now_bj()
+    today_bj_str = dt_bj_now.date().isoformat()
+
+    def _is_bucket_due(date_key: str, rebal_td: int, label: str) -> bool:
+        last_str = portfolio.get(date_key)
+        if not last_str:
+            return True
+        try:
+            last_dt = datetime.fromisoformat(str(last_str)).replace(tzinfo=BJ_TZ)
+            td_since = _count_td(last_dt, dt_bj_now, market="a_share")
+            if td_since < rebal_td:
+                print(f"[A股双桶轮动] {label}距上次调仓({last_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
+                return False
+            return True
+        except Exception:
+            return True
+
+    core_due = _is_bucket_due("a_rot_etf_last_rebalance_date", core_rebal_td, "核心ETF桶")
+    sat_due = _is_bucket_due("a_rot_stock_last_rebalance_date", sat_rebal_td, "卫星龙头桶")
+    if not core_due and not sat_due:
+        return
+
+    # 4) 共用大盘防守门控：510300 > EMA60
+    print(f"[A股双桶轮动] 触发调仓评估（核心ETF到期={core_due}｜卫星龙头到期={sat_due}）...")
+    df_bench, _ = _get_daily_and_px(bench_code, "etf")
+    if df_bench is None or len(df_bench) < bench_ema_len + 2:
+        print(f"[A股双桶轮动告警] 无法获取完整基准 {bench_code} 日线（需 >= {bench_ema_len + 2} 根），本轮跳过调仓（Fail-Safe）。")
+        return
+
+    bench_ema = float(df_bench["close"].astype(float).ewm(span=bench_ema_len, adjust=False).mean().iloc[-1])
+    bench_close = float(df_bench["close"].astype(float).iloc[-1])
+    bench_healthy = bench_close > bench_ema
+    print(f"[A股双桶轮动] 基准 {bench_code} 收盘 {bench_close:.3f} vs EMA{bench_ema_len} {bench_ema:.3f} -> {'多头开启' if bench_healthy else '全仓空仓防守'}")
+
+    def _score_pool(pool_items: List[Dict[str, str]]) -> List[Tuple[Dict[str, str], float, float]]:
+        scored: List[Tuple[Dict[str, str], float, float]] = []
+        for item in pool_items:
+            code = str(item["code"])
+            atype = str(item.get("asset_type") or ("etf" if code.startswith(("5", "1")) else "stock"))
+            df_d, live_px = _get_daily_and_px(code, atype)
+            if df_d is None or live_px is None or live_px <= 0 or len(df_d) < lb_days + 2:
+                continue
+            c = df_d["close"].astype(float)
+            ret60 = float(c.iloc[-1] / c.iloc[-1 - lb_days] - 1.0)
+            vol20 = float(c.pct_change().tail(vol_days).std())
+            ema20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
+            if ret60 > 0.0 and float(c.iloc[-1]) > ema20 and vol20 > 1e-9:
+                scored.append((item, float(live_px), ret60 / vol20))
+        return scored
+
+    core_targets: List[Tuple[Dict[str, str], float, float]] = []
+    sat_targets: List[Tuple[Dict[str, str], float, float]] = []
+    if bench_healthy:
+        if core_due:
+            core_targets = _select_top_k(_score_pool(core_pool), core_top_k, max_per_sector=None)
+        if sat_due:
+            sat_targets = _select_top_k(_score_pool(sat_pool), sat_top_k, max_per_sector=sat_max_per_sector)
+
+    # 5) 先统一执行卖出（释放现金）：若 510300 <= EMA60，两桶全部退出防守（严格 T+1）
+    core_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_CORE_SOURCE]
+    sat_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_SAT_SOURCE]
+
+    if not bench_healthy:
+        def_reason = f"510300跌破EMA{bench_ema_len}触发空仓防守"
+        for sym in list(core_open_now) + list(sat_open_now):
+            pos = acc["positions"].get(sym)
+            if not pos:
+                continue
+            atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
+            _, px = _get_daily_and_px(sym, atype)
+            exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
+            _close_a_rot(portfolio, sym, exit_px, def_reason, cfg, closed_this_run)
+    else:
+        if core_due:
+            core_target_codes = {str(x[0]["code"]) for x in core_targets}
+            for sym in list(core_open_now):
+                if sym not in core_target_codes:
+                    pos = acc["positions"].get(sym)
+                    if not pos:
+                        continue
+                    _, px = _get_daily_and_px(sym, "etf")
+                    exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
+                    _close_a_rot(portfolio, sym, exit_px, f"核心ETF双周轮动跌出Top{core_top_k}", cfg, closed_this_run)
+        if sat_due:
+            sat_target_codes = {str(x[0]["code"]) for x in sat_targets}
+            for sym in list(sat_open_now):
+                if sym not in sat_target_codes:
+                    pos = acc["positions"].get(sym)
+                    if not pos:
+                        continue
+                    _, px = _get_daily_and_px(sym, "stock")
+                    exit_px = px if (px is not None and px > 0) else float(pos.get("last_price", 0.0))
+                    _close_a_rot(portfolio, sym, exit_px, f"卫星龙头月度轮动跌出Top{sat_top_k}", cfg, closed_this_run)
+
+    # 6) 建仓新入选标的（按 50% 核心桶 + 50% 卫星桶各自预算等权分配）
+    def _open_bucket_targets(
+        targets: List[Tuple[Dict[str, str], float, float]],
+        bucket_weight: float,
+        top_k: int,
+        source_tag: str,
+        entry_tag: str,
+    ) -> None:
+        to_buy = [t for t in targets if str(t[0]["code"]) not in acc["positions"] and str(t[0]["code"]) not in closed_this_run]
+        if not to_buy:
+            return
+        total_eq = _calc_eq(acc)
+        bucket_target_cap = total_eq * bucket_weight
+        curr_bucket_val = sum(
+            float(p["margin_used"]) + float(p.get("unrealized_pnl", 0.0))
+            for p in acc["positions"].values()
+            if str(p.get("source_tag") or "") == source_tag
+        )
+        bucket_room = max(0.0, bucket_target_cap - curr_bucket_val)
+        slot_cap = bucket_target_cap / float(max(top_k, 1))
+
+        rem = len(to_buy)
+        for item, live_px, score in to_buy:
+            code = str(item["code"])
+            name = str(item.get("name") or code)
+            atype = str(item.get("asset_type") or ("etf" if code.startswith(("5", "1")) else "stock"))
+            sector = str(item.get("sector") or "")
+            notional = round(min(slot_cap, bucket_room / float(max(rem, 1)), float(acc["cash"]) * 0.99), 2)
+            if notional < 3000.0:
+                print(f"[A股双桶轮动] 可用资金/桶预算不足（notional={notional:.0f}），跳过 {name}({code})")
+                rem = max(rem - 1, 1)
+                continue
+            acc["cash"] = round(float(acc["cash"]) - notional, 2)
+            bucket_room = max(0.0, bucket_room - notional)
+            now_iso = _now_bj().isoformat(timespec="seconds")
+            acc["positions"][code] = {
+                "market": "a_share",
+                "symbol": code,
+                "name": name,
+                "asset_type": atype,
+                "sector": sector,
+                "side": "long",
+                "entry_tag": entry_tag,
+                "source_tag": source_tag,
+                "entry_time": now_iso,
+                "entry_price": round(live_px, 6),
+                "last_price": round(live_px, 6),
+                "init_stop": round(live_px * 0.85, 6),
+                "trail_stop": round(live_px * 0.85, 6),
+                "init_risk": round(live_px * 0.15, 6),
+                "extreme_price": round(live_px, 6),
+                "adverse_price": round(live_px, 6),
+                "be_moved": False,
+                "partial_tp_done": False,
+                "step_lock_level": 0,
+                "leverage": 1.0,
+                "notional": notional,
+                "margin_used": notional,
+                "unrealized_pnl": 0.0,
+                "entry_rr": f"Score:{score:.1f}",
+                "last_checked_ts": int(_time.time() * 1000),
+            }
+            _send_push(
+                f"【A股动量轮动建仓】{name} ({code})",
+                [
+                    f"- **策略桶**：{entry_tag}（行业 `{sector or '宽基'}`，动量得分 `{score:.2f}`，510300 > EMA{bench_ema_len}）",
+                    f"- **成交参考价**：`{_fmt_price(live_px)}`｜**买入金额**：`{notional:,.0f} 元`（占比 `{notional / max(total_eq, 1e-9) * 100:.1f}%`）",
+                ],
+                portfolio=portfolio,
+            )
+            rem = max(rem - 1, 1)
+
+    if bench_healthy:
+        if core_due:
+            _open_bucket_targets(core_targets, core_weight, core_top_k, A_ROT_CORE_SOURCE, A_ROT_CORE_ENTRY)
+        if sat_due:
+            _open_bucket_targets(sat_targets, sat_weight, sat_top_k, A_ROT_SAT_SOURCE, A_ROT_SAT_ENTRY)
+
+    if core_due:
+        portfolio["a_rot_etf_last_rebalance_date"] = today_bj_str
+    if sat_due:
+        portfolio["a_rot_stock_last_rebalance_date"] = today_bj_str
+    _save_pf(portfolio)
+    sat_labels = [f"{x[0]['name']}({x[0].get('sector', '')})" for x in sat_targets]
+    print(
+        f"[A股双桶轮动] 本轮调仓完成｜核心ETF目标：{[x[0]['name'] for x in core_targets]}｜"
+        f"卫星龙头目标：{sat_labels}"
+    )
+
+
+def main() -> None:
+    _load_config = resolve("load_config", load_config)
+    _init_or_load_portfolio = resolve("init_or_load_portfolio", init_or_load_portfolio)
+    _flush_pending_trades = resolve("flush_pending_trades", flush_pending_trades)
+    _send_wechat_push = resolve("send_wechat_push", send_wechat_push)
+    _save_portfolio = resolve("save_portfolio", save_portfolio)
+    _discover_okx_targets = resolve("discover_okx_targets", discover_okx_targets)
+    _get_macro_bull_flags = resolve("get_macro_bull_flags", get_macro_bull_flags)
+    _fetch_okx_candles = resolve("fetch_okx_candles", fetch_okx_candles)
+    _manage_open_position = resolve("manage_open_position", manage_open_position)
+    _run_us_rot = resolve("run_us_stock_daily_rotation", run_us_stock_daily_rotation)
+    _is_us_entry = resolve("is_us_stock_entry_time", is_us_stock_entry_time)
+    _now_ny = resolve("now_ny", now_ny)
+    _now_bj = resolve("now_bj", now_bj)
+    _extract_okx_base = resolve("extract_okx_base", extract_okx_base)
+    _evaluate_entry_signal = resolve("evaluate_entry_signal", evaluate_entry_signal)
+    _open_paper_position = resolve("open_paper_position", open_paper_position)
+    _is_a_trading = resolve("is_a_share_trading_time", is_a_share_trading_time)
+    _is_a_rot = resolve("is_a_share_rotation_position", is_a_share_rotation_position)
+    _fetch_a_klines = resolve("fetch_a_share_klines", fetch_a_share_klines)
+    _run_a_dual_rot = resolve("run_a_share_dual_daily_rotation", run_a_share_dual_daily_rotation)
+    _discover_a_targets = resolve("discover_a_share_targets", discover_a_share_targets)
+    _is_a_entry = resolve("is_a_share_entry_time", is_a_share_entry_time)
+    _eval_a_gate_rs = resolve("evaluate_a_share_market_gate_and_rs", evaluate_a_share_market_gate_and_rs)
+    _generate_weekly_report = resolve("generate_weekly_report", generate_weekly_report)
+    _time = resolve("time", time)
+    _base_dir = resolve("BASE_DIR", BASE_DIR)
+
+    cfg = _load_config()
+    portfolio = _init_or_load_portfolio(cfg)
+    _flush_pending_trades(portfolio)
+    closed_this_run: Set[str] = set()
+
+    if os.environ.get("TEST_PUSH", "false").lower() == "true":
+        _send_wechat_push(
+            "【v6 双桶轮动版部署成功】交易雷达已就绪",
+            [
+                "- **A股双桶轮动**：50% 核心 ETF 双周轮动 + 50% 卫星龙头月度轮动（同行业限 1 只，510300 > EMA60 防守）",
+                "- **美股/币圈 v5**：美股双周日线动量轮动（1x）+ 币圈 4H/1D EMA60 顺排过滤",
+                "- **风控与账本**：严格 T+1 顺延、真实税费、原子写盘与实时看板同步",
+            ],
+            portfolio=portfolio,
+        )
+        _save_portfolio(portfolio)
+        return
+
+    print("[1/2] 正在扫描 OKX 美股全量 & 币圈 Top40...")
+    us_targets, crypto_targets = _discover_okx_targets(cfg)
+    spy_bull, btc_bull = _get_macro_bull_flags(cfg, us_targets)
+
+    crypto_ltf_bar = str(cfg["strategy"].get("crypto_ltf_bar", "2H"))
+    crypto_htf_bar = str(cfg["strategy"].get("crypto_htf_bar", "1Dutc"))
+    crypto_min_stop = float(cfg["strategy"].get("min_stop_pct_okx_crypto", 2.0))
+    crypto_ema_align = bool(cfg["strategy"].get("enable_crypto_htf_ema_align", True))
+    us_max_ema_dist = cfg["strategy"].get("max_entry_ema10_atr_dist_okx_us_stock", 1.5)
+    a_max_ema_dist = cfg["strategy"].get("max_entry_ema10_atr_dist_a_share", 1.2)
+
+    us_mode = str(cfg["strategy"].get("us_stock_strategy_mode", "daily_momentum_rotation"))
+    for sym in list(portfolio["okx"]["positions"].keys()):
+        try:
+            pos_market = str(portfolio["okx"]["positions"][sym].get("market") or "okx_crypto")
+            if pos_market == "okx_us_stock" and us_mode == "daily_momentum_rotation":
+                continue  # 由双周日线动量轮动模块统一盯市与调仓，避免 1H 噪声止损
+            pos_bar = crypto_ltf_bar if pos_market == "okx_crypto" else "1H"
+            df_pos_ltf = _fetch_okx_candles(sym, bar=pos_bar, limit=100)
+            if df_pos_ltf is not None:
+                _manage_open_position(portfolio, "okx", sym, df_pos_ltf, cfg, closed_this_run)
+        except Exception as exc:
+            print(f"[OKX持仓异常跳过] {sym}: {exc}")
+            traceback.print_exc()
+        _time.sleep(0.15)
+
+    if us_mode == "daily_momentum_rotation":
+        try:
+            _run_us_rot(portfolio, us_targets, cfg, closed_this_run)
+        except Exception as exc:
+            print(f"[美股动量轮动异常跳过] {exc}")
+            traceback.print_exc()
+
+    us_entry_open = _is_us_entry(cfg)
+    us_win = cfg["strategy"].get("us_stock_entry_window_ny", ["10:15", "15:30"])
+    if not us_entry_open:
+        print(f"[OKX美股] 当前美东时间 {_now_ny().strftime('%a %H:%M')}，非美股常规盘开仓窗口（{us_win[0]}–{us_win[1]}），仅盯已有持仓。")
+
+    us_min_stop = float(cfg["strategy"].get("min_stop_pct_okx_us_stock", 1.8))
+    base_allow_short = bool(cfg["accounts"]["okx"]["allow_short"])
+    max_new_per_run = int(cfg["accounts"]["okx"].get("max_new_entries_per_run_per_market", 2))
+
+    scan_pairs = [("okx_crypto", crypto_targets)] if us_mode == "daily_momentum_rotation" else [("okx_us_stock", us_targets), ("okx_crypto", crypto_targets)]
+    for market, target_list in scan_pairs:
+        if market == "okx_us_stock" and not us_entry_open:
+            continue
+        new_entries_this_run = 0
+        for inst_id, src_tag in target_list:
+            if max_new_per_run > 0 and new_entries_this_run >= max_new_per_run:
+                print(f"[{market}] 本轮已达单轮新开仓上限（{max_new_per_run} 笔），跳过剩余扫描防同向集中拥挤。")
+                break
+            if inst_id in portfolio["okx"]["positions"] or inst_id in closed_this_run:
+                continue
+            if market == "okx_us_stock" and not _is_us_entry(cfg):
+                break
+            try:
+                base_sym = _extract_okx_base(inst_id)
+                allow_short_here = base_allow_short
+                if market == "okx_us_stock":
+                    if spy_bull or (base_sym in CRYPTO_LINKED_US_STOCKS and btc_bull):
+                        allow_short_here = False
+                    df_ltf = _fetch_okx_candles(inst_id, bar="1H", limit=100)
+                    df_htf = _fetch_okx_candles(inst_id, bar="4H", limit=80)
+                    min_sp = us_min_stop
+                    max_ema_dist = float(us_max_ema_dist) if us_max_ema_dist is not None else None
+                    req_ema_align = False
+                else:
+                    if btc_bull:
+                        allow_short_here = False
+                    df_ltf = _fetch_okx_candles(inst_id, bar=crypto_ltf_bar, limit=100)
+                    df_htf = _fetch_okx_candles(inst_id, bar=crypto_htf_bar, limit=100)
+                    min_sp = crypto_min_stop
+                    max_ema_dist = None
+                    req_ema_align = crypto_ema_align
+
+                if df_ltf is not None and df_htf is not None:
+                    sig = _evaluate_entry_signal(
+                        df_ltf,
+                        df_htf,
+                        allow_short_here,
+                        cfg,
+                        min_stop_pct=min_sp,
+                        max_ema10_atr_dist=max_ema_dist,
+                        require_htf_ema_align=req_ema_align,
+                    )
+                    if sig:
+                        if _open_paper_position(portfolio, "okx", market, inst_id, base_sym, src_tag, sig, cfg, asset_type="perp"):
+                            new_entries_this_run += 1
+            except Exception as exc:
+                print(f"[OKX扫描异常跳过] {inst_id}: {exc}")
+            _time.sleep(0.15)
+
+    if _is_a_trading():
+        a_mode = str(cfg["strategy"].get("a_share_strategy_mode", "intraday_60m"))
+        if a_mode == "dual_daily_rotation":
+            print("[2/2] 正在执行 A 股双桶日线动量轮动（50% 核心ETF双周 + 50% 卫星龙头月度）...")
+            # 兼容旧版 60m 手动/历史持仓：非轮动持仓仍按原 60m 止损逻辑管理，绝不误删
+            for code_sym in list(portfolio["a_share"]["positions"].keys()):
+                pos = portfolio["a_share"]["positions"].get(code_sym)
+                if not pos or _is_a_rot(pos):
+                    continue  # 轮动持仓由 run_a_share_dual_daily_rotation 统一盯市与调仓
+                try:
+                    asset_type = str(pos.get("asset_type") or ("etf" if code_sym.startswith(("5", "1")) else "stock"))
+                    _, df_ltf = _fetch_a_klines(code_sym, asset_type)
+                    if df_ltf is not None:
+                        _manage_open_position(portfolio, "a_share", code_sym, df_ltf, cfg, closed_this_run)
+                except Exception as exc:
+                    print(f"[A股旧持仓管理异常跳过] {code_sym}: {exc}")
+                    traceback.print_exc()
+                _time.sleep(0.2)
+            try:
+                _run_a_dual_rot(portfolio, cfg, closed_this_run)
+            except Exception as exc:
+                print(f"[A股双桶动量轮动异常跳过] {exc}")
+                traceback.print_exc()
+        else:
+            print("[2/2] 正在扫描 A 股核心自选 & 沪深300活跃龙头 & 全市场热点 ETF...")
+            a_targets = _discover_a_targets(cfg)
+            a_target_map = {t["code"]: t for t in a_targets}
+
+            for code_sym in list(portfolio["a_share"]["positions"].keys()):
+                try:
+                    asset_type = a_target_map.get(code_sym, {}).get("asset_type", "etf" if code_sym.startswith(("5", "1")) else "stock")
+                    _, df_ltf = _fetch_a_klines(code_sym, asset_type)
+                    if df_ltf is not None:
+                        _manage_open_position(portfolio, "a_share", code_sym, df_ltf, cfg, closed_this_run)
+                except Exception as exc:
+                    print(f"[A股持仓异常跳过] {code_sym}: {exc}")
+                    traceback.print_exc()
+                _time.sleep(0.2)
+
+            a_ok_cnt = 0
+            a_sig_cnt = 0
+            a_max_dist_val = float(a_max_ema_dist) if a_max_ema_dist is not None else None
+            if _is_a_entry():
+                gate_ok, qualified_a = _eval_a_gate_rs(a_targets, cfg)
+                a_ok_cnt = len(qualified_a)
+                if gate_ok:
+                    for item, df_daily, df_ltf in qualified_a:
+                        if not _is_a_entry():
+                            print("[A股开仓窗口已关闭] 跳过剩余新开仓扫描。")
+                            break
+                        code_sym = item["code"]
+                        if code_sym in portfolio["a_share"]["positions"] or code_sym in closed_this_run:
+                            continue
+                        try:
+                            sig = _evaluate_entry_signal(
+                                df_ltf,
+                                df_daily,
+                                False,
+                                cfg,
+                                same_slot_vol=True,
+                                max_ema10_atr_dist=a_max_dist_val,
+                            )
+                            if sig:
+                                a_sig_cnt += 1
+                                _open_paper_position(
+                                    portfolio, "a_share", "a_share", code_sym, item["name"],
+                                    item["source_tag"], sig, cfg, asset_type=item["asset_type"]
+                                )
+                        except Exception as exc:
+                            print(f"[A股扫描异常跳过] {code_sym}: {exc}")
+            else:
+                print("[A股开仓窗口已关闭] 跳过新开仓扫描。")
+            print(f"[A股扫描汇总] 目标 {len(a_targets)} 只｜通过门控与RS筛选 {a_ok_cnt} 只｜触发信号 {a_sig_cnt} 只")
+    else:
+        print("[2/2] 当前非 A 股交易时段，跳过 A 股扫描。")
+
+    # 周报按 ISO 周去重，周日 >= 20:00 且本周未发过即发送，不再因 cron 延迟漏发
+    dt = _now_bj()
+    iso_week = f"{dt.isocalendar().year}-W{dt.isocalendar().week:02d}"
+    force_weekly = os.environ.get("WEEKLY_REPORT", "false").lower() == "true"
+    is_sunday_window = (dt.weekday() == 6 and dt.hour >= 20)
+    if force_weekly or (is_sunday_window and portfolio.get("last_weekly_report_week") != iso_week):
+        _generate_weekly_report(portfolio)
+        if is_sunday_window:
+            portfolio["last_weekly_report_week"] = iso_week
+
+    _save_portfolio(portfolio)
+    try:
+        import dashboard
+        dashboard.refresh_dashboard(portfolio, _base_dir)
+    except Exception as exc:
+        print(f"[Dashboard Refresh Warning] {exc}")
+    print("本轮扫描与模拟盘记账完成。")
