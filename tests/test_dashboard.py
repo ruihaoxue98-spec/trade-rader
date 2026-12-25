@@ -1,8 +1,13 @@
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import dashboard
 
@@ -206,6 +211,248 @@ class TestDashboard(unittest.TestCase):
         )
         legacy_rows = dashboard.load_trades(legacy_csv)
         self.assertEqual(legacy_rows[0]["exit_category"], "动量轮动换仓")
+
+    def test_underwater_drawdown_peak_trough_recovery_and_overview(self) -> None:
+        # 场景 1：先创新高 -> 回撤 10% -> 48 小时后完全修复
+        ts = [
+            "2026-12-18 10:00",
+            "2026-12-19 10:00",
+            "2026-12-20 10:00",
+            "2026-12-21 10:00",
+            "2026-12-22 10:00",
+        ]
+        vals = [100.0, 120.0, 108.0, 114.0, 125.0]
+        dd = dashboard.compute_underwater_drawdown(ts, vals)
+        self.assertEqual(dd["series"], [0.0, 0.0, -10.0, -5.0, 0.0])
+        self.assertAlmostEqual(dd["max_drawdown_pct"], 10.0, places=2)
+        self.assertAlmostEqual(dd["max_drawdown_abs"], 12.0, places=2)
+        self.assertEqual(dd["current_drawdown_pct"], 0.0)
+        self.assertEqual(dd["max_dd_peak_time"], "2026-12-19 10:00")
+        self.assertEqual(dd["max_dd_trough_time"], "2026-12-20 10:00")
+        self.assertEqual(dd["max_dd_recovery_time"], "2026-12-22 10:00")
+        self.assertTrue(dd["recovered"])
+        self.assertAlmostEqual(dd["recovery_hours"], 48.0, places=1)
+        self.assertEqual(dd["underwater_points"], 2)
+        self.assertEqual(dd["current_underwater_points"], 0)
+
+        # 场景 2：持续水下未修复
+        dd_open = dashboard.compute_underwater_drawdown(ts[:4], [100.0, 100.0, 90.0, 95.0])
+        self.assertFalse(dd_open["recovered"])
+        self.assertEqual(dd_open["max_dd_recovery_time"], "")
+        self.assertIsNone(dd_open["recovery_hours"])
+        self.assertAlmostEqual(dd_open["current_drawdown_pct"], -5.0, places=2)
+        self.assertEqual(dd_open["current_underwater_points"], 2)
+
+        # 场景 3：空序列与单调上涨序列
+        dd_empty = dashboard.compute_underwater_drawdown([], [])
+        self.assertEqual(dd_empty["series"], [])
+        self.assertEqual(dd_empty["max_drawdown_pct"], 0.0)
+        self.assertTrue(dd_empty["recovered"])
+
+        dd_up = dashboard.compute_underwater_drawdown(ts[:3], [100.0, 105.0, 110.0])
+        self.assertEqual(dd_up["series"], [0.0, 0.0, 0.0])
+        self.assertEqual(dd_up["max_drawdown_pct"], 0.0)
+
+        # 场景 4：总览双账户等权归一化净值 + A股/OKX 三视角
+        eq_rows = [
+            {"timestamp": "2026-12-18 10:00", "a_share_equity": 300000.0, "okx_equity": 7500.0},
+            {"timestamp": "2026-12-19 10:00", "a_share_equity": 330000.0, "okx_equity": 8250.0},  # +10%, +10% => nav 110
+            {"timestamp": "2026-12-20 10:00", "a_share_equity": 330000.0, "okx_equity": 6750.0},  # +10%, -10% => nav 100
+        ]
+        analytics = dashboard.build_drawdown_analytics(eq_rows, a_init=300000.0, o_init=7500.0)
+        self.assertEqual(analytics["overview"]["nav"], [100.0, 110.0, 100.0])
+        self.assertAlmostEqual(analytics["overview"]["max_drawdown_pct"], 9.09, places=2)
+        self.assertEqual(analytics["a_share"]["max_drawdown_pct"], 0.0)
+        self.assertAlmostEqual(analytics["okx"]["max_drawdown_pct"], 18.18, places=2)
+
+    def test_strategy_bucket_attribution_and_sector_distribution(self) -> None:
+        trades_csv = self.tmp / "data" / "trades_history.csv"
+        trades_csv.write_text(
+            "trade_id,close_time,market,symbol,name,side,entry_tag,entry_time,entry_price,exit_price,leverage,notional,margin_used,hold_hours,exit_category,exit_reason,gross_pnl,fee,net_pnl,return_on_margin_pct,entry_rr\n"
+            "t1,2026-12-19 15:00,a_share,512480,半导体ETF,long,A-核心ETF双周轮动,2026-12-05 10:00,1.0,1.1,1.0,50000,50000,336,动量轮动换仓,双周轮动跌出Top3,5000,25,4975,9.95,\n"
+            "t2,2026-12-20 15:00,a_share,300308,中际旭创,long,A-卫星龙头月度轮动,2026-11-20 10:00,100,115,1.0,75000,75000,720,动量轮动换仓,月度轮动跌出Top2,11250,75,11175,14.9,\n"
+            "t3,2026-12-21 23:00,okx_us_stock,NVDA-USDT-SWAP,NVDA,long,US-D4双周动量轮动,2026-12-07 23:00,130,143,1.0,1500,1500,336,动量轮动换仓,双周动量排名跌出Top3,150,1.5,148.5,9.9,\n"
+            "t4,2026-12-22 08:00,okx_crypto,ETH-USDT-SWAP,ETH,long,买点A-顺势回踩,2026-12-21 16:00,1500,1560,3.0,3000,1000,16,吊灯移动止盈,吊灯移动止盈,120,3,117,11.7,2.0\n"
+            "t5,2026-12-22 12:00,okx_crypto,BTC-USDT-SWAP,BTC,short,空点B-放量破位,2026-12-21 04:00,50000,51000,5.0,5000,1000,32,初始硬止损,初始硬止损,-100,5,-105,-10.5,2.0\n"
+            "t6,2026-12-23 10:00,a_share,000858,五粮液,long,买点A-顺势回踩,2026-12-22 10:00,80,78,1.0,80000,80000,24,初始硬止损,初始硬止损,-2000,80,-2080,-2.6,2.0\n",
+            encoding="utf-8-sig",
+        )
+        pf = {
+            "created_at": "2026-12-01T10:00:00+08:00",
+            "updated_at": "2026-12-24T15:00:00+08:00",
+            "us_rot_last_rebalance_date": "2026-12-18",
+            "a_rot_etf_last_rebalance_date": "2026-12-18",
+            "a_rot_stock_last_rebalance_date": "2026-12-10",
+            "a_share": {
+                "initial_capital": 300000.0,
+                "cash": 150000.0,
+                "realized_pnl": 14070.0,
+                "positions": {
+                    "300308": {
+                        "market": "a_share",
+                        "name": "中际旭创",
+                        "sector": "光通信",
+                        "side": "long",
+                        "entry_tag": "A-卫星龙头月度轮动",
+                        "source_tag": "A-Sat-Stock-Rot",
+                        "entry_price": 100.0,
+                        "last_price": 108.0,
+                        "margin_used": 75000.0,
+                        "notional": 75000.0,
+                        "unrealized_pnl": 6000.0,
+                    },
+                    "688981": {
+                        "market": "a_share",
+                        "name": "中芯国际",
+                        "sector": "半导体",
+                        "side": "long",
+                        "entry_tag": "A-卫星龙头月度轮动",
+                        "source_tag": "A-Sat-Stock-Rot",
+                        "entry_price": 80.0,
+                        "last_price": 84.0,
+                        "margin_used": 75000.0,
+                        "notional": 75000.0,
+                        "unrealized_pnl": 3750.0,
+                    },
+                },
+            },
+            "okx": {"initial_capital": 7500.0, "cash": 7660.5, "realized_pnl": 160.5, "positions": {}},
+        }
+        payload = dashboard.refresh_dashboard(pf, base_dir=self.tmp, fetch_tracks=False, fetch_macro=False)
+        buckets = {b["bucket"]: b for b in payload["stats"]["by_strategy_bucket"]}
+        self.assertEqual(
+            [b["bucket"] for b in payload["stats"]["by_strategy_bucket"]],
+            ["a_core_etf", "a_sat_stock", "us_mom_rot", "crypto_4h_trend", "legacy_short"],
+        )
+        self.assertEqual(buckets["a_core_etf"]["count"], 1)
+        self.assertAlmostEqual(buckets["a_core_etf"]["net_pnl"], 4975.0, places=2)
+        self.assertEqual(buckets["a_sat_stock"]["count"], 1)
+        self.assertAlmostEqual(buckets["a_sat_stock"]["net_pnl"], 11175.0, places=2)
+        self.assertEqual(buckets["us_mom_rot"]["count"], 1)
+        self.assertAlmostEqual(buckets["us_mom_rot"]["net_pnl"], 148.5, places=2)
+        self.assertEqual(buckets["crypto_4h_trend"]["count"], 1)
+        self.assertAlmostEqual(buckets["crypto_4h_trend"]["net_pnl"], 117.0, places=2)
+        # 历史短线包含 A股五粮液(-2080元) 与 币圈5x BTC(-105U)，应拆币种标记 has_mixed_currency=True
+        self.assertEqual(buckets["legacy_short"]["count"], 2)
+        self.assertTrue(buckets["legacy_short"]["has_mixed_currency"])
+        self.assertAlmostEqual(buckets["legacy_short"]["net_pnl_cny"], -2080.0, places=2)
+        self.assertAlmostEqual(buckets["legacy_short"]["net_pnl_usdt"], -105.0, places=2)
+
+        # 验证 A 股卫星桶行业分布合规（光通信 1/1、半导体 1/1）
+        sd = payload["sector_distribution"]
+        self.assertTrue(sd["all_compliant"])
+        self.assertEqual(sd["sat_positions_count"], 2)
+        sec_map = {x["sector"]: x for x in sd["sat_sectors"]}
+        self.assertEqual(sec_map["光通信"]["count"], 1)
+        self.assertEqual(sec_map["半导体"]["count"], 1)
+
+        # 验证同行业超限（两只光通信卫星股）能正确检出 all_compliant=False
+        pf["a_share"]["positions"]["688981"]["sector"] = "光通信"
+        payload_bad = dashboard.build_dashboard_payload(pf, [], [])
+        self.assertFalse(payload_bad["sector_distribution"]["all_compliant"])
+        self.assertFalse(payload_bad["sector_distribution"]["sat_sectors"][0]["compliant"])
+
+    def test_strategy_status_progress_and_macro_gate_graceful_degradation(self) -> None:
+        cfg = dashboard._load_dashboard_config()
+        # 1) 外部基准拉取全部超时/断网时，必须平滑降级且不抛出异常
+        with patch.object(dashboard, "_http_get_json", side_effect=TimeoutError("network down")):
+            gates = dashboard.fetch_macro_gates(cfg, enabled=True, timeout=2)
+        for k in ("spy", "hs300", "btc"):
+            self.assertFalse(gates[k]["available"])
+            self.assertEqual(gates[k]["status"], "unknown")
+
+        # 2) Mock 正常外部行情，验证 SPY/510300/BTC 门控计算正确
+        spy_closes = [500.0 + i * 1.5 for i in range(80)]
+        hs_closes = [4.5 - i * 0.01 for i in range(80)]
+        btc_closes = [80000.0 + i * 250.0 for i in range(80)]
+        with patch.object(dashboard, "_fetch_okx_daily_closes", side_effect=[
+            (spy_closes, "2026-12-24", "OKX"),
+            (btc_closes, "2026-12-24", "OKX"),
+        ]), patch.object(dashboard, "_fetch_a_share_daily_closes", return_value=(hs_closes, "2026-12-24", "腾讯")):
+            live_gates = dashboard.fetch_macro_gates(cfg, enabled=True, timeout=3)
+
+        self.assertTrue(live_gates["spy"]["available"])
+        self.assertEqual(live_gates["spy"]["status"], "bull")
+        self.assertTrue(live_gates["hs300"]["available"])
+        self.assertEqual(live_gates["hs300"]["status"], "defensive")
+        self.assertTrue(live_gates["btc"]["available"])
+        self.assertEqual(live_gates["btc"]["ema_aligned"], "bull_align")
+        self.assertTrue(live_gates["btc"]["short_blocked"])
+
+        # 3) 验证调仓交易日进度计算（2026-12-10 至 2026-12-24 共 10 个工作日）
+        now_dt = datetime(2026, 12, 24, 15, 0, tzinfo=dashboard.BJ_TZ)
+        pf = {
+            "updated_at": now_dt.isoformat(),
+            "us_rot_last_rebalance_date": "2026-12-10",
+            "a_rot_etf_last_rebalance_date": "2026-12-18",
+            "a_rot_stock_last_rebalance_date": "",
+            "a_share": {"initial_capital": 300000.0, "cash": 300000.0, "realized_pnl": 0.0, "positions": {}},
+            "okx": {"initial_capital": 7500.0, "cash": 7500.0, "realized_pnl": 0.0, "positions": {}},
+        }
+        status = dashboard.build_strategy_status(pf, [], cfg, live_gates, now_dt)
+        self.assertEqual(status["us_stock"]["rebalance"]["elapsed_td"], 10)
+        self.assertTrue(status["us_stock"]["rebalance"]["due_now"])
+        self.assertEqual(status["a_share"]["rebalance_core"]["elapsed_td"], 4)
+        self.assertFalse(status["a_share"]["rebalance_core"]["due_now"])
+        self.assertEqual(status["a_share"]["rebalance_sat"]["state"], "pending_first")
+
+    def test_empty_portfolio_and_empty_trades_graceful_degradation(self) -> None:
+        empty_pf = {
+            "created_at": "",
+            "updated_at": "",
+            "a_share": {"initial_capital": 0.0, "cash": 0.0, "realized_pnl": 0.0, "positions": {}},
+            "okx": {"initial_capital": 0.0, "cash": 0.0, "realized_pnl": 0.0, "positions": {}},
+        }
+        payload = dashboard.refresh_dashboard(empty_pf, base_dir=self.tmp, fetch_tracks=False, fetch_macro=False)
+        self.assertEqual(payload["overall"]["count"], 0)
+        self.assertEqual(payload["positions"], [])
+        self.assertEqual(len(payload["stats"]["by_strategy_bucket"]), 5)
+        self.assertTrue(all(b["count"] == 0 for b in payload["stats"]["by_strategy_bucket"]))
+        self.assertEqual(payload["drawdown_analytics"]["overview"]["max_drawdown_pct"], 0.0)
+        self.assertTrue(payload["sector_distribution"]["all_compliant"])
+        self.assertIn("us_stock", payload["strategy_status"])
+        self.assertIn("a_share", payload["strategy_status"])
+        self.assertIn("crypto", payload["strategy_status"])
+
+    def test_frontend_index_html_js_syntax_and_v6_components(self) -> None:
+        html_path = Path(__file__).resolve().parent.parent / "docs" / "index.html"
+        content = html_path.read_text(encoding="utf-8")
+
+        # 校验关键 v6 组件、DOM 锚点与渲染函数存在
+        for token in (
+            'id="strategy-status-grid"',
+            'id="drawdown-svg"',
+            'id="dd-kpis"',
+            'id="sector-dist-wrap"',
+            'data-acc="overview"',
+            'data-acc="a_share"',
+            'data-acc="okx"',
+            'data-tab="strategy_bucket"',
+            "renderStrategyStatus",
+            "renderRiskCharts",
+            "renderSectorDistribution",
+        ):
+            self.assertIn(token, content, f"docs/index.html 缺少关键 v6 标识: {token}")
+
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", content, flags=re.DOTALL)
+        self.assertGreaterEqual(len(scripts), 1, "docs/index.html 应包含内联 JS 脚本")
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            for idx, js_code in enumerate(scripts):
+                js_tmp = self.tmp / f"index_script_{idx}.js"
+                js_tmp.write_text(js_code, encoding="utf-8")
+                proc = subprocess.run(
+                    [node_bin, "--check", str(js_tmp)],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"docs/index.html 内联 JS 语法校验失败 (script #{idx}):\n{proc.stderr}",
+                )
 
 
 if __name__ == "__main__":
