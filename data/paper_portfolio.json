@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-25T13:21:18.945643+08:00",
+  "updated_at": "2026-12-25T13:26:18.220428+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 89460.2,
@@ -15,7 +15,7 @@
         "entry_time": "2026-12-23T09:36:01.015712+08:00",
         "last_checked_ts": 1798165800000,
         "entry_price": 94.57,
-        "last_price": 95.63,
+        "last_price": 95.55,
         "extreme_price": 95.65,
         "init_stop": 93.39183123585654,
         "trail_stop": 93.39183123585654,
@@ -26,7 +26,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 1176.91,
+        "unrealized_pnl": 1088.08,
         "entry_rr": 1.72,
         "adverse_price": 94.09
       },
@@ -39,7 +39,7 @@
         "entry_time": "2026-12-23T09:36:03.956939+08:00",
         "last_checked_ts": 1798165800000,
         "entry_price": 51.62,
-        "last_price": 51.89,
+        "last_price": 51.8,
         "extreme_price": 52.09,
         "init_stop": 50.90691045742488,
         "trail_stop": 50.90691045742488,
@@ -50,7 +50,7 @@
         "notional": 105000.0,
         "margin_used": 105000.0,
         "leverage": 1.0,
-        "unrealized_pnl": 549.21,
+        "unrealized_pnl": 366.14,
         "entry_rr": 2.0,
         "adverse_price": 51.12
       }
