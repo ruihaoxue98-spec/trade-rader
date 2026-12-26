@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-27 05:30:51 CST",
+  "updated_at": "2026-12-27 05:35:42 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "us_rot_last_rebalance_date": "",
   "a_rot_etf_last_rebalance_date": "",
@@ -103,15 +103,15 @@
         "available": true,
         "status": "defensive",
         "status_label": "空头弱反弹",
-        "price": 49128.1,
+        "price": 49121.5,
         "ema_len": 20,
-        "ema_val": 48690.4,
-        "dev_pct": 0.9,
+        "ema_val": 48689.77,
+        "dev_pct": 0.89,
         "as_of": "2026-12-26",
         "source": "OKX",
-        "ema10": 47887.34,
-        "ema20": 48690.4,
-        "ema60": 57684.0,
+        "ema10": 47886.14,
+        "ema20": 48689.77,
+        "ema60": 57683.78,
         "short_blocked": true,
         "ema_aligned": "bear_align"
       }
