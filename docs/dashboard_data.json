@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28 03:55:44 CST",
+  "updated_at": "2026-12-28 04:00:57 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "us_rot_last_rebalance_date": "",
   "a_rot_etf_last_rebalance_date": "",
@@ -19,10 +19,10 @@
         "available": true,
         "status": "bull",
         "status_label": "多头开启",
-        "price": 740.1,
+        "price": 740.0,
         "ema_len": 60,
-        "ema_val": 733.726,
-        "dev_pct": 0.87,
+        "ema_val": 733.723,
+        "dev_pct": 0.86,
         "as_of": "2026-12-27",
         "source": "OKX"
       },
@@ -95,7 +95,7 @@
       "htf_bar": "1Dutc",
       "htf_ema_align": true,
       "max_leverage": 3,
-      "open_positions": 0,
+      "open_positions": 2,
       "macro_gate": {
         "symbol": "BTC",
         "name": "BTC 1D 趋势",
@@ -103,15 +103,15 @@
         "available": true,
         "status": "defensive",
         "status_label": "空头弱反弹",
-        "price": 50186.0,
+        "price": 50073.1,
         "ema_len": 20,
-        "ema_val": 48849.85,
-        "dev_pct": 2.74,
+        "ema_val": 48839.1,
+        "dev_pct": 2.53,
         "as_of": "2026-12-27",
         "source": "OKX",
-        "ema10": 48334.63,
-        "ema20": 48849.85,
-        "ema60": 57457.07,
+        "ema10": 48314.1,
+        "ema20": 48839.1,
+        "ema60": 57453.37,
         "short_blocked": true,
         "ema_aligned": "bear_align"
       }
@@ -678,7 +678,8 @@
       "2026-12-28 03:10",
       "2026-12-28 03:25",
       "2026-12-28 03:40",
-      "2026-12-28 03:55"
+      "2026-12-28 03:55",
+      "2026-12-28 04:00"
     ],
     "overview": {
       "label": "双账户综合净值 (100基点)",
@@ -1243,7 +1244,8 @@
         97.07,
         97.115,
         97.125,
-        97.135
+        97.135,
+        97.1
       ],
       "return_pct": [
         0.0,
@@ -1805,7 +1807,8 @@
         -2.93,
         -2.88,
         -2.88,
-        -2.87
+        -2.87,
+        -2.9
       ],
       "a_return_pct": [
         0.0,
@@ -2113,6 +2116,7 @@
         0.21,
         0.32,
         0.29,
+        0.25,
         0.25,
         0.25,
         0.25,
@@ -2929,7 +2933,8 @@
         -6.11,
         -6.02,
         -6.0,
-        -5.98
+        -5.98,
+        -6.05
       ],
       "series": [
         0.0,
@@ -3491,11 +3496,12 @@
         -5.27,
         -5.22,
         -5.21,
-        -5.2
+        -5.2,
+        -5.24
       ],
       "max_drawdown_pct": 6.49,
       "max_drawdown_abs": 6.66,
-      "current_drawdown_pct": -5.2,
+      "current_drawdown_pct": -5.24,
       "peak_value": 102.47,
       "max_dd_peak_idx": 5,
       "max_dd_trough_idx": 101,
@@ -3505,8 +3511,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 555,
-      "current_underwater_points": 554
+      "underwater_points": 556,
+      "current_underwater_points": 555
     },
     "a_share": {
       "label": "A股模拟盘",
@@ -3817,6 +3823,7 @@
         300620.32,
         300966.29,
         300884.93,
+        300735.17,
         300735.17,
         300735.17,
         300735.17,
@@ -4633,6 +4640,7 @@
         0.25,
         0.25,
         0.25,
+        0.25,
         0.25
       ],
       "series": [
@@ -5195,6 +5203,7 @@
         -0.56,
         -0.56,
         -0.56,
+        -0.56,
         -0.56
       ],
       "max_drawdown_pct": 1.13,
@@ -5209,8 +5218,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 539,
-      "current_underwater_points": 411
+      "underwater_points": 540,
+      "current_underwater_points": 412
     },
     "okx": {
       "label": "OKX模拟盘",
@@ -5775,7 +5784,8 @@
         7041.46,
         7048.47,
         7050.03,
-        7051.58
+        7051.58,
+        7046.13
       ],
       "return_pct": [
         0.0,
@@ -6337,7 +6347,8 @@
         -6.11,
         -6.02,
         -6.0,
-        -5.98
+        -5.98,
+        -6.05
       ],
       "series": [
         0.0,
@@ -6899,11 +6910,12 @@
         -10.52,
         -10.43,
         -10.41,
-        -10.39
+        -10.39,
+        -10.46
       ],
       "max_drawdown_pct": 12.53,
       "max_drawdown_abs": 985.85,
-      "current_drawdown_pct": -10.39,
+      "current_drawdown_pct": -10.46,
       "peak_value": 7869.4,
       "max_dd_peak_idx": 5,
       "max_dd_trough_idx": 101,
@@ -6913,8 +6925,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 555,
-      "current_underwater_points": 554
+      "underwater_points": 556,
+      "current_underwater_points": 555
     }
   },
   "sector_distribution": {
@@ -7015,15 +7027,15 @@
     },
     "okx": {
       "initial_capital": 7500.0,
-      "cash": 5744.5,
-      "used_margin": 1324.21,
+      "cash": 4682.96,
+      "used_margin": 2385.75,
       "realized_pnl": -431.29,
-      "unrealized_pnl": -17.13,
-      "equity": 7051.58,
-      "total_pnl": -448.42,
-      "return_pct": -5.98,
-      "margin_util_pct": 18.78,
-      "open_positions": 1,
+      "unrealized_pnl": -22.58,
+      "equity": 7046.13,
+      "total_pnl": -453.87,
+      "return_pct": -6.05,
+      "margin_util_pct": 33.86,
+      "open_positions": 3,
       "max_drawdown_pct": 12.53,
       "max_drawdown_abs": 985.85,
       "peak_equity": 7869.4,
@@ -7120,7 +7132,7 @@
       "pending_rot_exit": "",
       "entry_time": "2026-12-25 00:01",
       "entry_price": 102.06,
-      "last_price": 101.62,
+      "last_price": 101.48,
       "trail_stop": 100.22292,
       "init_stop": 100.22292,
       "be_moved": false,
@@ -7130,8 +7142,72 @@
       "notional": 3972.64,
       "margin_used": 1324.21,
       "weight_pct": 18.8,
-      "unrealized_pnl": -17.13,
-      "return_on_margin_pct": -1.29,
+      "unrealized_pnl": -22.58,
+      "return_on_margin_pct": -1.71,
+      "currency": "USDT",
+      "short_unit": "U"
+    },
+    {
+      "account": "okx",
+      "market": "okx_crypto",
+      "market_label": "OKX币圈",
+      "symbol": "HOME-USDT-SWAP",
+      "name": "HOME",
+      "sector": "",
+      "side": "long",
+      "entry_tag": "买点A-顺势回踩",
+      "source_tag": "",
+      "is_rotation": false,
+      "rotation_type": "",
+      "rotation_badge": "",
+      "rotation_rule": "",
+      "pending_rot_exit": "",
+      "entry_time": "2026-12-28 04:00",
+      "entry_price": 0.009045,
+      "last_price": 0.009045,
+      "trail_stop": 0.007515172608290624,
+      "init_stop": 0.007515172608290624,
+      "be_moved": false,
+      "partial_tp_done": false,
+      "step_lock_level": 0,
+      "leverage": 1.0,
+      "notional": 416.6,
+      "margin_used": 416.6,
+      "weight_pct": 5.9,
+      "unrealized_pnl": 0.0,
+      "return_on_margin_pct": 0.0,
+      "currency": "USDT",
+      "short_unit": "U"
+    },
+    {
+      "account": "okx",
+      "market": "okx_crypto",
+      "market_label": "OKX币圈",
+      "symbol": "RIVER-USDT-SWAP",
+      "name": "RIVER",
+      "sector": "",
+      "side": "long",
+      "entry_tag": "买点A-顺势回踩",
+      "source_tag": "",
+      "is_rotation": false,
+      "rotation_type": "",
+      "rotation_badge": "",
+      "rotation_rule": "",
+      "pending_rot_exit": "",
+      "entry_time": "2026-12-28 04:00",
+      "entry_price": 1.3896,
+      "last_price": 1.3896,
+      "trail_stop": 1.237782894275562,
+      "init_stop": 1.237782894275562,
+      "be_moved": false,
+      "partial_tp_done": false,
+      "step_lock_level": 0,
+      "leverage": 1.0,
+      "notional": 644.94,
+      "margin_used": 644.94,
+      "weight_pct": 9.2,
+      "unrealized_pnl": 0.0,
+      "return_on_margin_pct": 0.0,
       "currency": "USDT",
       "short_unit": "U"
     }
@@ -13296,6 +13372,17 @@
       "okx_realized": -431.29,
       "okx_unrealized": -17.13,
       "okx_positions": 1
+    },
+    {
+      "timestamp": "2026-12-28 04:00",
+      "a_share_equity": 300735.17,
+      "a_share_realized": -539.8,
+      "a_share_unrealized": 1274.97,
+      "a_share_positions": 2,
+      "okx_equity": 7046.13,
+      "okx_realized": -431.29,
+      "okx_unrealized": -22.58,
+      "okx_positions": 3
     }
   ],
   "stats": {
