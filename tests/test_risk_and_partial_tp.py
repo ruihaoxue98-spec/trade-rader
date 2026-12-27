@@ -96,7 +96,7 @@ class TestRiskAndPartialTP(unittest.TestCase):
     def test_config_risk_and_us_session_window(self) -> None:
         okx = self.cfg["accounts"]["okx"]
         st = self.cfg["strategy"]
-        self.assertEqual(okx["risk_per_trade_pct"], 1.0)
+        self.assertEqual(okx["risk_per_trade_pct"], 0.75)
         self.assertEqual(okx["max_leverage"], 3)
         self.assertEqual(okx["max_positions_us_stock"], 3)
         self.assertEqual(okx["max_new_entries_per_run_per_market"], 2)

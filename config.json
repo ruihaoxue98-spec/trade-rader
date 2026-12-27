@@ -13,7 +13,7 @@
     "okx": {
       "initial_capital": 7500.0,
       "currency": "USDT",
-      "risk_per_trade_pct": 1.0,
+      "risk_per_trade_pct": 0.75,
       "max_positions_us_stock": 3,
       "max_positions_crypto": 5,
       "max_new_entries_per_run_per_market": 2,
@@ -105,7 +105,7 @@
     "vol_len": 20,
     "a_share_same_slot_vol_len": 10,
     "pullback_vol_mult": 1.2,
-    "breakout_vol_mult": 1.5,
+    "breakout_vol_mult": 1.8,
     "rsi_len": 14,
     "atr_len": 14,
     "hard_stop_atr_mult": 2.0,
