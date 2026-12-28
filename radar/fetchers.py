@@ -155,6 +155,16 @@ def discover_okx_targets(cfg: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Li
         if cfg["hot_scan"].get("okx_us_stock_full_scan", True)
         else core_us
     )
+    default_non_crypto_exclude = {
+        "SOXS", "SOXL", "SQQQ", "TQQQ", "UVXY", "VIX", "SPXS", "SPXL",
+        "TSLL", "TSLQ", "NVDL", "NVDS", "CONL", "MSTU", "MSTX", "MSTZ",
+        "ANTHROPIC", "OPENAI", "SPACEX", "STRIPE", "BYTEDANCE",
+        "XAU", "XAG", "WTI", "BRENT", "US500", "US100", "DXY",
+    }
+    cfg_exclude = cfg["hot_scan"].get("okx_crypto_exclude_prefixes", []) or []
+    non_crypto_exclude = default_non_crypto_exclude | {
+        str(prefix).strip().upper() for prefix in cfg_exclude if str(prefix).strip()
+    }
     core_crypto = set(cfg["core_watchlist"]["okx_crypto"])
     us_list: List[Tuple[str, str]] = []
     crypto_pool = []
@@ -174,7 +184,7 @@ def discover_okx_targets(cfg: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Li
         if base in us_prefixes:
             tag = "核心美股" if base in core_us else "OKX美股全扫"
             us_list.append((inst_id, tag))
-        elif inst_id.endswith("-USDT-SWAP"):
+        elif inst_id.endswith("-USDT-SWAP") and base not in non_crypto_exclude:
             crypto_pool.append((inst_id, base, vol_quote, abs(chg_pct)))
 
     crypto_pool.sort(key=lambda x: x[2], reverse=True)

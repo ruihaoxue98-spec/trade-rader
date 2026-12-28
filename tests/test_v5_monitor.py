@@ -249,11 +249,13 @@ class TestV5Monitor(unittest.TestCase):
 
         dt_ny = datetime(2026, 12, 22, 11, 0, tzinfo=monitor.NY_TZ)
         dt_bj = datetime(2026, 12, 23, 0, 0, tzinfo=monitor.BJ_TZ)
+        healthy_spy_df = _make_daily_df(_build_trend_series(80, 500.0, 0.002, 0.001))
         with (
             mock.patch.object(monitor, "init_or_load_portfolio", return_value=pf),
             mock.patch.object(monitor, "discover_okx_targets", return_value=([("SPY-USDT-SWAP", "Core"), ("NVDA-USDT-SWAP", "Core")], [])),
             mock.patch.object(monitor, "get_macro_bull_flags", return_value=(False, False)),
             mock.patch.object(monitor, "fetch_okx_candles", side_effect=_fake_fetch_okx),
+            mock.patch.object(monitor, "_fetch_us_daily_for_rotation", return_value=(healthy_spy_df, 590.0)),
             mock.patch.object(monitor, "manage_open_position", side_effect=_spy_manage),
             mock.patch.object(monitor, "is_us_stock_entry_time", return_value=True),
             mock.patch.object(monitor, "is_a_share_trading_time", return_value=False),
