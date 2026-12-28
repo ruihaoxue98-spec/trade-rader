@@ -248,6 +248,24 @@ def evaluate_entry_signal(
     return None
 
 
+def _resolve_bar_step_ms(acc_key: str, market: str, strategy_cfg: Dict[str, Any]) -> int:
+    """根据市场与周期配置推导单根 LTF K 线跨度（毫秒）。"""
+    if acc_key == "a_share":
+        return 3600_000
+    if market == "okx_crypto":
+        bar = str(strategy_cfg.get("crypto_ltf_bar", "4H")).strip().upper()
+        if bar.endswith("UTC"):
+            bar = bar[:-3]
+        if bar.endswith("H") and bar[:-1].isdigit():
+            return int(bar[:-1]) * 3600_000
+        if bar.endswith("M") and bar[:-1].isdigit():
+            return int(bar[:-1]) * 60_000
+        if bar.endswith("D") and bar[:-1].isdigit():
+            return int(bar[:-1]) * 24 * 3600_000
+        return 4 * 3600_000
+    return 3600_000
+
+
 def manage_open_position(
     portfolio: Dict[str, Any],
     acc_key: str,
@@ -307,21 +325,29 @@ def manage_open_position(
         return
 
     # 1) 先用“上一轮旧止损价”检查上次扫描后新增的已收盘 K 线是否盘中击穿止损
-    #    （避免把刚上移的新保本/吊灯止损回溯套用到早期历史 K 线导致误平盈利单）
+    #    （避免把刚上移的新保本/吊灯止损回溯套用到同根或早期历史 K 线导致误平盈利单）
     old_trail_stop = float(pos["trail_stop"])
     entry_ms = int(entry_dt.timestamp() * 1000)
     last_checked_ts = int(pos.get("last_checked_ts") or entry_ms)
     check_after_ms = max(entry_ms, last_checked_ts)
+    raw_stop_updated_ts = pos.get("stop_updated_ts")
+    stop_updated_ts = int(raw_stop_updated_ts) if raw_stop_updated_ts else check_after_ms
+    pos["stop_updated_ts"] = stop_updated_ts
+    intrabar_check_after_ms = max(check_after_ms, stop_updated_ts)
     intrabar_hit = False
     latest_closed_ts = last_checked_ts
+    last_closed_bar_open_ts: Optional[int] = None
     if "ts" in closed_df.columns and pd.api.types.is_numeric_dtype(closed_df["ts"]):
         # 统一以 K 线开盘时刻作为基准（东方财富 A 股 60m ts 为收盘时刻，减 1h 对齐为开盘时刻），
         # last_checked_ts 也存开盘时刻，避免相邻两根 60m K 线（如 10:30 与 11:30）因 > 比较漏检
         bar_open_ts = (closed_df["ts"] - 3600_000) if acc_key == "a_share" else closed_df["ts"]
         last_open_ts = bar_open_ts.iloc[-1]
         if pd.notna(last_open_ts) and math.isfinite(float(last_open_ts)):
-            latest_closed_ts = max(last_checked_ts, int(last_open_ts))
-        new_bars = closed_df[bar_open_ts > check_after_ms]
+            last_closed_bar_open_ts = int(last_open_ts)
+            latest_closed_ts = max(last_checked_ts, last_closed_bar_open_ts)
+        # 仅对严格晚于 max(check_after_ms, stop_updated_ts) 开盘的新 K 线执行盘中击穿检查，
+        # 防止某根 K 线先探底后暴涨抬高止损、收盘时被早前低点回溯误平仓
+        new_bars = closed_df[bar_open_ts > intrabar_check_after_ms]
         if not new_bars.empty and math.isfinite(old_trail_stop):
             if side == "long":
                 bar_low = float(new_bars["low"].min())
@@ -343,6 +369,10 @@ def manage_open_position(
     lock_3r_floor = float(s.get("step_lock_3r_floor", 2.0))
     trail_mult_base = float(s.get("trail_atr_mult", 2.0))
     trail_mult_tight = float(s.get("trail_atr_mult_tight", 1.5))
+    alt_dd_trigger_pct = float(s.get("crypto_alt_peak_dd_trigger_pct", 15.0))
+    alt_dd_lock_pct = float(s.get("crypto_alt_peak_dd_lock_pct", 10.0))
+    alt_dd_exclude = set(s.get("crypto_alt_peak_dd_exclude_symbols", ["BTC-USDT-SWAP", "ETH-USDT-SWAP"]))
+    is_crypto_alt = (pos.get("market") == "okx_crypto") and (symbol not in alt_dd_exclude)
 
     just_moved_be = False
     cur_r = 0.0
@@ -350,9 +380,10 @@ def manage_open_position(
     if not intrabar_hit:
         if side == "long":
             pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+            ext_px = float(pos["extreme_price"])
             if init_risk > 0:
                 cur_r = (price - entry_price) / init_risk
-                ext_r = (float(pos["extreme_price"]) - entry_price) / init_risk
+                ext_r = (ext_px - entry_price) / init_risk
             if ext_r >= partial_r:
                 if not pos["be_moved"]:
                     pos["be_moved"] = True
@@ -369,13 +400,20 @@ def manage_open_position(
                 pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
             if pos["be_moved"]:
                 active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
-                pos["trail_stop"] = max(float(pos["trail_stop"]), float(pos["extreme_price"]) - atr * active_trail_mult)
+                pos["trail_stop"] = max(float(pos["trail_stop"]), ext_px - atr * active_trail_mult)
+            if is_crypto_alt and alt_dd_trigger_pct > 0 and alt_dd_lock_pct > 0:
+                ext_pct = (ext_px / entry_price - 1.0) * 100.0
+                if ext_pct >= alt_dd_trigger_pct:
+                    pos["be_moved"] = True
+                    cap_stop = ext_px * (1.0 - alt_dd_lock_pct / 100.0)
+                    pos["trail_stop"] = max(float(pos["trail_stop"]), cap_stop)
             stop_hit = price <= float(pos["trail_stop"])
         else:
             pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+            ext_px = float(pos["extreme_price"])
             if init_risk > 0:
                 cur_r = (entry_price - price) / init_risk
-                ext_r = (entry_price - float(pos["extreme_price"])) / init_risk
+                ext_r = (entry_price - ext_px) / init_risk
             if ext_r >= partial_r:
                 if not pos["be_moved"]:
                     pos["be_moved"] = True
@@ -392,8 +430,39 @@ def manage_open_position(
                 pos["step_lock_level"] = max(int(pos.get("step_lock_level", 0)), 3)
             if pos["be_moved"]:
                 active_trail_mult = trail_mult_tight if ext_r >= 3.0 else trail_mult_base
-                pos["trail_stop"] = min(float(pos["trail_stop"]), float(pos["extreme_price"]) + atr * active_trail_mult)
+                pos["trail_stop"] = min(float(pos["trail_stop"]), ext_px + atr * active_trail_mult)
+            if is_crypto_alt and alt_dd_trigger_pct > 0 and alt_dd_lock_pct > 0:
+                ext_pct = (1.0 - ext_px / entry_price) * 100.0
+                if ext_pct >= alt_dd_trigger_pct:
+                    pos["be_moved"] = True
+                    cap_stop = ext_px * (1.0 + alt_dd_lock_pct / 100.0)
+                    pos["trail_stop"] = min(float(pos["trail_stop"]), cap_stop)
             stop_hit = price >= float(pos["trail_stop"])
+
+        new_trail_stop = float(pos["trail_stop"])
+        trail_moved = (
+            math.isfinite(new_trail_stop)
+            and math.isfinite(old_trail_stop)
+            and ((side == "long" and new_trail_stop > old_trail_stop) or (side == "short" and new_trail_stop < old_trail_stop))
+        )
+        if trail_moved:
+            bar_step_ms = _resolve_bar_step_ms(acc_key, str(pos.get("market", "")), s)
+            if last_closed_bar_open_ts is not None:
+                live_bar_open_ts: Optional[int] = None
+                if "ts" in ltf.columns and pd.api.types.is_numeric_dtype(ltf["ts"]):
+                    raw_live_ts = ltf["ts"].iloc[-1]
+                    if pd.notna(raw_live_ts) and math.isfinite(float(raw_live_ts)):
+                        cand_live_open = int(raw_live_ts) - (3600_000 if acc_key == "a_share" else 0)
+                        if cand_live_open > last_closed_bar_open_ts:
+                            live_bar_open_ts = cand_live_open
+                cur_bar_open_ts = (
+                    live_bar_open_ts
+                    if live_bar_open_ts is not None
+                    else (last_closed_bar_open_ts + bar_step_ms)
+                )
+            else:
+                cur_bar_open_ts = int(now_dt.timestamp() * 1000)
+            pos["stop_updated_ts"] = max(int(pos.get("stop_updated_ts") or 0), cur_bar_open_ts)
     else:
         stop_hit = True
 
@@ -567,11 +636,13 @@ def open_paper_position(
     partial_r = float(cfg["strategy"].get("partial_tp_r_mult", 1.2))
     tp_target = price + init_risk * partial_r if sig["side"] == "long" else price - init_risk * partial_r
 
+    now_ms = int(_time.time() * 1000)
     acc["cash"] = round(float(acc["cash"]) - sizing["margin_used"], 2)
     acc["positions"][symbol] = {
         "market": market, "name": name, "asset_type": asset_type,
         "side": sig["side"], "entry_tag": sig["tag"],
-        "entry_time": _now_bj().isoformat(), "last_checked_ts": int(_time.time() * 1000), "entry_price": price, "last_price": price,
+        "entry_time": _now_bj().isoformat(), "last_checked_ts": now_ms, "stop_updated_ts": now_ms,
+        "entry_price": price, "last_price": price,
         "extreme_price": price, "adverse_price": price, "init_stop": stop_price, "trail_stop": stop_price,
         "init_risk": init_risk, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
         "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
