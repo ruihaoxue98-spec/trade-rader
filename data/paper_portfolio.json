@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-28T08:25:43.603628+08:00",
+  "updated_at": "2026-12-28T08:30:57.054969+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 89460.2,
@@ -70,7 +70,7 @@
         "entry_time": "2026-12-25T00:01:15.749710+08:00",
         "last_checked_ts": 1798160400000,
         "entry_price": 102.06,
-        "last_price": 99.5,
+        "last_price": 99.34,
         "extreme_price": 102.6,
         "adverse_price": 100.5,
         "init_stop": 100.22292,
@@ -82,7 +82,7 @@
         "notional": 3972.64,
         "margin_used": 1324.21,
         "leverage": 3.0,
-        "unrealized_pnl": -99.65,
+        "unrealized_pnl": -105.87,
         "entry_rr": 1.71
       },
       "HOME-USDT-SWAP": {
@@ -94,7 +94,7 @@
         "entry_time": "2026-12-28T04:00:54.341699+08:00",
         "last_checked_ts": 1798401654341,
         "entry_price": 0.009045,
-        "last_price": 0.009114,
+        "last_price": 0.009121,
         "extreme_price": 0.009419,
         "adverse_price": 0.009045,
         "init_stop": 0.007515172608290624,
@@ -106,7 +106,7 @@
         "notional": 416.6,
         "margin_used": 416.6,
         "leverage": 1.0,
-        "unrealized_pnl": 3.18,
+        "unrealized_pnl": 3.5,
         "entry_rr": 1.5
       },
       "RIVER-USDT-SWAP": {
@@ -118,7 +118,7 @@
         "entry_time": "2026-12-28T04:00:55.976878+08:00",
         "last_checked_ts": 1798401655976,
         "entry_price": 1.3896,
-        "last_price": 1.3429,
+        "last_price": 1.339,
         "extreme_price": 1.3968,
         "adverse_price": 1.3248,
         "init_stop": 1.237782894275562,
@@ -130,7 +130,7 @@
         "notional": 644.94,
         "margin_used": 644.94,
         "leverage": 1.0,
-        "unrealized_pnl": -21.67,
+        "unrealized_pnl": -23.48,
         "entry_rr": 1.5
       }
     }
