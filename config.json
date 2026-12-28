@@ -153,6 +153,12 @@
     "crypto_ltf_bar": "4H",
     "crypto_htf_bar": "1Dutc",
     "enable_crypto_htf_ema_align": true,
+    "crypto_alt_peak_dd_trigger_pct": 15.0,
+    "crypto_alt_peak_dd_lock_pct": 10.0,
+    "crypto_alt_peak_dd_exclude_symbols": [
+      "BTC-USDT-SWAP",
+      "ETH-USDT-SWAP"
+    ],
     "max_entry_ema10_atr_dist_okx_us_stock": 1.5,
     "max_entry_ema10_atr_dist_a_share": 1.2,
     "max_entry_slippage_pct": 1.5,
