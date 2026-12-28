@@ -710,6 +710,7 @@ def run_us_stock_daily_rotation(
     lb_days = int(s.get("us_rot_lookback_days", 60))
     vol_days = int(s.get("us_rot_vol_days", 20))
     spy_ema_len = int(s.get("us_rot_spy_ema_len", 60))
+    daily_gate_confirm_days = max(1, int(s.get("us_rot_daily_gate_confirm_days", 2)))
 
     # 1) 刷新现有美股持仓的盯市浮盈浮亏
     us_open_syms = [
@@ -737,6 +738,21 @@ def run_us_stock_daily_rotation(
     if not _is_us_entry(cfg):
         return
 
+    def _resolve_fresh_us_exit_px(sym: str) -> Optional[float]:
+        px = live_px_cache.get(sym)
+        if px is not None and math.isfinite(px) and px > 0:
+            return px
+        try:
+            df_tmp = _fetch_okx(sym, bar="1H", limit=2)
+            if df_tmp is not None and len(df_tmp) > 0:
+                cand = float(df_tmp.iloc[-1]["close"])
+                if math.isfinite(cand) and cand > 0:
+                    return cand
+        except Exception as exc:
+            print(f"[美股动量轮动补拉现价失败] {sym}: {exc}")
+        return None
+
+    spy_inst = next((inst for inst, _ in us_targets if _extract_base(inst) == "SPY"), "SPY-USDT-SWAP")
     dt_ny_now = _now_ny()
     today_ny_str = dt_ny_now.date().isoformat()
     last_rebal_str = portfolio.get("us_rot_last_rebalance_date")
@@ -745,11 +761,41 @@ def run_us_stock_daily_rotation(
         if last_dt is not None:
             td_since = _count_td(last_dt, dt_ny_now, market="okx_us_stock")
             if td_since < rebal_td:
+                if us_open_syms:
+                    df_spy_chk, _ = _fetch_us_daily(spy_inst, "SPY")
+                    if df_spy_chk is not None and len(df_spy_chk) >= max(spy_ema_len + 2, daily_gate_confirm_days):
+                        spy_closes = df_spy_chk["close"].astype(float)
+                        spy_ema_ser = spy_closes.ewm(span=spy_ema_len, adjust=False).mean()
+                        recent_closes = spy_closes.tail(daily_gate_confirm_days)
+                        recent_emas = spy_ema_ser.tail(daily_gate_confirm_days)
+                        if (
+                            all(math.isfinite(float(v)) and float(v) > 0 for v in recent_closes)
+                            and all(math.isfinite(float(v)) and float(v) > 0 for v in recent_emas)
+                            and all(float(c) < float(e) for c, e in zip(recent_closes, recent_emas))
+                        ):
+                            print(
+                                f"[美股动量轮动提前防守] SPY 连续 {daily_gate_confirm_days} 个收盘日跌破 EMA{spy_ema_len}"
+                                f"（最新 {float(recent_closes.iloc[-1]):.2f} < {float(recent_emas.iloc[-1]):.2f}），立即清仓美股持仓。"
+                            )
+                            for sym in list(us_open_syms):
+                                px = _resolve_fresh_us_exit_px(sym)
+                                if px is None:
+                                    print(f"[美股动量轮动提前防守告警] {sym} 无法获取新鲜现价，跳过本次平仓。")
+                                    continue
+                                _close_us_rot(
+                                    portfolio,
+                                    sym,
+                                    px,
+                                    f"SPY连续{daily_gate_confirm_days}日跌破EMA{spy_ema_len}提前防守清仓",
+                                    cfg,
+                                    closed_this_run,
+                                )
+                            _save_pf(portfolio)
+                            return
                 print(f"[美股动量轮动] 距上次调仓({last_rebal_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
                 return
 
     print(f"[美股动量轮动] 触发双周调仓评估（Top {top_k}, 杠杆 {rot_lev:.1f}x）...")
-    spy_inst = next((inst for inst, _ in us_targets if _extract_base(inst) == "SPY"), "SPY-USDT-SWAP")
     df_spy, _ = _fetch_us_daily(spy_inst, "SPY")
     if df_spy is None or len(df_spy) < spy_ema_len + 2:
         print("[美股动量轮动告警] 无法获取完整 SPY 日线数据，本轮跳过调仓（Fail-Safe）。")
@@ -764,12 +810,19 @@ def run_us_stock_daily_rotation(
     print(f"[美股动量轮动] SPY 日线收盘 {spy_close:.2f} vs EMA{spy_ema_len} {spy_ema:.2f} -> {'多头开启' if spy_healthy else '防守空仓'}")
 
     target_entries: List[Tuple[str, str, float, float]] = []  # (inst_id, ticker, live_px, score)
+    failed_us_syms: Set[str] = set()
     if spy_healthy:
         for inst_id, _ in us_targets:
             ticker = _extract_base(inst_id)
             if ticker in ("SPY", "QQQ"):
                 continue
-            df_d, live_px = _fetch_us_daily(inst_id, ticker)
+            try:
+                df_d, live_px = _fetch_us_daily(inst_id, ticker)
+            except Exception as exc:
+                print(f"[美股动量轮动抓数异常] {inst_id}: {exc}")
+                failed_us_syms.add(inst_id)
+                _time.sleep(0.1)
+                continue
             if (
                 df_d is None
                 or live_px is None
@@ -777,11 +830,15 @@ def run_us_stock_daily_rotation(
                 or float(live_px) <= 0
                 or len(df_d) < lb_days + 2
             ):
+                failed_us_syms.add(inst_id)
+                _time.sleep(0.1)
                 continue
             c = df_d["close"].astype(float)
             c_last = float(c.iloc[-1])
             c_prev = float(c.iloc[-1 - lb_days])
             if not (math.isfinite(c_last) and math.isfinite(c_prev) and c_last > 0 and c_prev > 0):
+                failed_us_syms.add(inst_id)
+                _time.sleep(0.1)
                 continue
             ret60 = float(c_last / c_prev - 1.0)
             vol20 = float(c.pct_change().tail(vol_days).std())
@@ -802,31 +859,42 @@ def run_us_stock_daily_rotation(
         target_entries = target_entries[:top_k]
 
     target_syms = {x[0] for x in target_entries}
+    us_exit_incomplete = False
     # 2) 平掉不在目标清单中的美股持仓
     for sym in list(us_open_syms):
         if sym not in target_syms:
-            px = live_px_cache.get(sym)
+            if spy_healthy and sym in failed_us_syms:
+                print(f"[美股动量轮动只读保护] {sym} 本轮日线抓数失败，SPY 健康期间保留持仓，不误杀。")
+                continue
+            px = _resolve_fresh_us_exit_px(sym)
             if px is None:
-                df_tmp = _fetch_okx(sym, bar="1H", limit=2)
-                if df_tmp is not None and len(df_tmp) > 0:
-                    cand = float(df_tmp.iloc[-1]["close"])
-                    if math.isfinite(cand) and cand > 0:
-                        px = cand
-            if px is None:
-                fallback_px = float(acc["positions"][sym].get("last_price", 0.0))
-                px = fallback_px if (math.isfinite(fallback_px) and fallback_px > 0) else 0.0
+                us_exit_incomplete = True
+                print(
+                    f"[美股动量轮动平仓告警] {sym} 无法获取新鲜现价（live_px_cache 与 1H 补拉均失败），"
+                    "跳过本次平仓（禁止使用陈旧 last_price 假平仓），待行情恢复后重试。"
+                )
+                continue
             reason = "SPY跌破EMA60触发空仓防守" if not spy_healthy else "双周动量排名跌出Top3"
             _close_us_rot(portfolio, sym, px, reason, cfg, closed_this_run)
 
-    # 3) 建仓新入选的强动量美股（1x 等权，受单仓保证金上限约束）
+    # 3) 建仓新入选的强动量美股（1x 等权，受单仓保证金上限与账户级总保证金硬上限约束）
     eq = _calc_eq(acc)
     max_single_pct = float(cfg["accounts"]["okx"].get("max_single_margin_pct", 20.0)) / 100.0
+    max_total_margin_pct = float(cfg["accounts"]["okx"].get("max_total_margin_pct", 60.0))
+    max_total_margin = eq * max_total_margin_pct / 100.0
     slot_margin = round(min(eq * max_single_pct, (eq * 0.60) / max(top_k, 1)), 2)
 
     for inst_id, ticker, live_px, score in target_entries:
         if inst_id in acc["positions"]:
             continue
         if not math.isfinite(live_px) or live_px <= 0:
+            continue
+        used_margin = sum(float(p.get("margin_used", 0.0)) for p in acc["positions"].values())
+        if used_margin + slot_margin > max_total_margin + 1e-6:
+            print(
+                f"[美股动量轮动] 触发账户级总保证金硬上限"
+                f"（used={used_margin:.1f} + slot={slot_margin:.1f} > max={max_total_margin:.1f}），跳过 {ticker}"
+            )
             continue
         if float(acc["cash"]) < slot_margin or slot_margin < 50.0:
             print(f"[美股动量轮动] 可用保证金不足（cash={acc['cash']:.1f} < {slot_margin:.1f}），跳过 {ticker}")
@@ -871,7 +939,10 @@ def run_us_stock_daily_rotation(
             portfolio=portfolio,
         )
 
-    portfolio["us_rot_last_rebalance_date"] = today_ny_str
+    if not us_exit_incomplete:
+        portfolio["us_rot_last_rebalance_date"] = today_ny_str
+    else:
+        print("[美股动量轮动] 存在缺新鲜现价未完成平仓，暂不更新 us_rot_last_rebalance_date，待下轮重试。")
     _save_pf(portfolio)
     print(f"[美股动量轮动] 本轮调仓完成，目标持仓：{[x[1] for x in target_entries]}")
 
@@ -1178,6 +1249,8 @@ def run_a_share_dual_daily_rotation(
     bench_healthy = bench_close > bench_ema
     print(f"[A股双桶轮动] 基准 {bench_code} 收盘 {bench_close:.3f} vs EMA{bench_ema_len} {bench_ema:.3f} -> {'多头开启' if bench_healthy else '全仓空仓防守'}")
 
+    failed_a_codes: Set[str] = set()
+
     def _score_pool(pool_items: List[Dict[str, str]]) -> List[Tuple[Dict[str, str], float, float]]:
         scored: List[Tuple[Dict[str, str], float, float]] = []
         for item in pool_items:
@@ -1191,11 +1264,13 @@ def run_a_share_dual_daily_rotation(
                 or float(live_px) <= 0
                 or len(df_d) < lb_days + 2
             ):
+                failed_a_codes.add(code)
                 continue
             c = df_d["close"].astype(float)
             c_last = float(c.iloc[-1])
             c_prev = float(c.iloc[-1 - lb_days])
             if not (math.isfinite(c_last) and math.isfinite(c_prev) and c_last > 0 and c_prev > 0):
+                failed_a_codes.add(code)
                 continue
             ret60 = float(c_last / c_prev - 1.0)
             vol20 = float(c.pct_change().tail(vol_days).std())
@@ -1238,11 +1313,17 @@ def run_a_share_dual_daily_rotation(
             core_target_codes = {str(x[0]["code"]) for x in core_targets}
             for sym in list(core_open_now):
                 if sym not in core_target_codes:
+                    if sym in failed_a_codes:
+                        print(f"[A股双桶轮动只读保护] 核心ETF {sym} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+                        continue
                     _try_exit_a_rot(sym, "etf", f"核心ETF双周轮动跌出Top{core_top_k}")
         if sat_due:
             sat_target_codes = {str(x[0]["code"]) for x in sat_targets}
             for sym in list(sat_open_now):
                 if sym not in sat_target_codes:
+                    if sym in failed_a_codes:
+                        print(f"[A股双桶轮动只读保护] 卫星龙头 {sym} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+                        continue
                     _try_exit_a_rot(sym, "stock", f"卫星龙头月度轮动跌出Top{sat_top_k}")
 
     # 6) 建仓新入选标的（按 50% 核心桶 + 50% 卫星桶各自预算等权分配）
