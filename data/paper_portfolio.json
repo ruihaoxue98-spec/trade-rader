@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-30T03:55:37.022781+08:00",
+  "updated_at": "2026-12-30T04:01:19.075194+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300056.11,
@@ -9,35 +9,9 @@
   },
   "okx": {
     "initial_capital": 7500.0,
-    "cash": 3509.75,
-    "realized_pnl": -563.83,
+    "cash": 4235.03,
+    "realized_pnl": -483.49,
     "positions": {
-      "RIVER-USDT-SWAP": {
-        "market": "okx_crypto",
-        "name": "RIVER",
-        "asset_type": "perp",
-        "side": "long",
-        "entry_tag": "买点A-顺势回踩",
-        "entry_time": "2026-12-28T04:00:55.976878+08:00",
-        "last_checked_ts": 1798545600000,
-        "entry_price": 1.3896,
-        "last_price": 1.5622,
-        "extreme_price": 1.6389,
-        "adverse_price": 1.3139,
-        "init_stop": 1.237782894275562,
-        "trail_stop": 1.4750100000000002,
-        "init_risk": 0.15181710572443796,
-        "be_moved": true,
-        "partial_tp_done": false,
-        "step_lock_level": 0,
-        "notional": 644.94,
-        "margin_used": 644.94,
-        "leverage": 1.0,
-        "unrealized_pnl": 80.11,
-        "entry_rr": 1.5,
-        "stop_updated_ts": 1798560000000,
-        "last_atr": 0.09255584942605971
-      },
       "META-USDT-SWAP": {
         "market": "okx_us_stock",
         "symbol": "META-USDT-SWAP",
@@ -48,7 +22,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:46+08:00",
         "entry_price": 729.27,
-        "last_price": 722.55,
+        "last_price": 722.51,
         "init_stop": 619.8795,
         "stop_price": 619.8795,
         "trail_stop": 619.8795,
@@ -61,7 +35,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -12.82,
+        "unrealized_pnl": -12.89,
         "entry_rr": "Score:8.1",
         "last_checked_ts": 1798470946685
       },
@@ -75,7 +49,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:47+08:00",
         "entry_price": 274.79,
-        "last_price": 273.94,
+        "last_price": 273.73,
         "init_stop": 233.5715,
         "stop_price": 233.5715,
         "trail_stop": 233.5715,
@@ -88,7 +62,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -4.3,
+        "unrealized_pnl": -5.36,
         "entry_rr": "Score:5.3",
         "last_checked_ts": 1798470947879
       }
