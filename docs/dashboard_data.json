@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-30 01:45:43 CST",
+  "updated_at": "2026-12-30 01:50:58 CST",
   "created_at": "2026-12-18T14:37:46.795264+08:00",
   "us_rot_last_rebalance_date": "2026-12-28",
   "a_rot_etf_last_rebalance_date": "2026-12-28",
@@ -19,10 +19,10 @@
         "available": true,
         "status": "bull",
         "status_label": "多头开启",
-        "price": 736.77,
+        "price": 736.97,
         "ema_len": 60,
-        "ema_val": 734.357,
-        "dev_pct": 0.33,
+        "ema_val": 734.364,
+        "dev_pct": 0.35,
         "as_of": "2026-12-29",
         "source": "OKX"
       },
@@ -103,15 +103,15 @@
         "available": true,
         "status": "defensive",
         "status_label": "空头顺排 (可双向)",
-        "price": 48044.1,
+        "price": 48060.2,
         "ema_len": 20,
-        "ema_val": 48713.02,
-        "dev_pct": -1.37,
+        "ema_val": 48714.56,
+        "dev_pct": -1.34,
         "as_of": "2026-12-29",
         "source": "OKX",
-        "ema10": 48266.27,
-        "ema20": 48713.02,
-        "ema60": 57042.63,
+        "ema10": 48269.19,
+        "ema20": 48714.56,
+        "ema60": 57043.16,
         "short_blocked": false,
         "ema_aligned": "bear_align"
       }
@@ -883,7 +883,8 @@
       "2026-12-30 00:45",
       "2026-12-30 01:01",
       "2026-12-30 01:20",
-      "2026-12-30 01:35"
+      "2026-12-30 01:35",
+      "2026-12-30 01:50"
     ],
     "overview": {
       "label": "双账户综合净值 (100基点)",
@@ -1653,7 +1654,8 @@
         96.825,
         96.81,
         96.94,
-        96.75
+        96.75,
+        96.77
       ],
       "return_pct": [
         0.0,
@@ -2420,7 +2422,8 @@
         -3.18,
         -3.19,
         -3.06,
-        -3.25
+        -3.25,
+        -3.23
       ],
       "a_return_pct": [
         0.0,
@@ -3027,6 +3030,7 @@
         0.08,
         0.09,
         0.09,
+        0.02,
         0.02,
         0.02,
         0.02,
@@ -3954,7 +3958,8 @@
         -6.37,
         -6.4,
         -6.14,
-        -6.52
+        -6.52,
+        -6.48
       ],
       "series": [
         0.0,
@@ -4721,11 +4726,12 @@
         -5.5,
         -5.52,
         -5.39,
-        -5.58
+        -5.58,
+        -5.56
       ],
       "max_drawdown_pct": 6.49,
       "max_drawdown_abs": 6.66,
-      "current_drawdown_pct": -5.58,
+      "current_drawdown_pct": -5.56,
       "peak_value": 102.47,
       "max_dd_peak_idx": 5,
       "max_dd_trough_idx": 101,
@@ -4735,8 +4741,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 760,
-      "current_underwater_points": 759
+      "underwater_points": 761,
+      "current_underwater_points": 760
     },
     "a_share": {
       "label": "A股模拟盘",
@@ -5346,6 +5352,7 @@
         300233.42,
         300266.72,
         300266.72,
+        300056.11,
         300056.11,
         300056.11,
         300056.11,
@@ -6273,6 +6280,7 @@
         0.02,
         0.02,
         0.02,
+        0.02,
         0.02
       ],
       "series": [
@@ -7040,6 +7048,7 @@
         -0.79,
         -0.79,
         -0.79,
+        -0.79,
         -0.79
       ],
       "max_drawdown_pct": 1.13,
@@ -7054,8 +7063,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 744,
-      "current_underwater_points": 616
+      "underwater_points": 745,
+      "current_underwater_points": 617
     },
     "okx": {
       "label": "OKX模拟盘",
@@ -7825,7 +7834,8 @@
         7022.0,
         7020.07,
         7039.31,
-        7010.82
+        7010.82,
+        7014.03
       ],
       "return_pct": [
         0.0,
@@ -8592,7 +8602,8 @@
         -6.37,
         -6.4,
         -6.14,
-        -6.52
+        -6.52,
+        -6.48
       ],
       "series": [
         0.0,
@@ -9359,11 +9370,12 @@
         -10.77,
         -10.79,
         -10.55,
-        -10.91
+        -10.91,
+        -10.87
       ],
       "max_drawdown_pct": 12.53,
       "max_drawdown_abs": 985.85,
-      "current_drawdown_pct": -10.91,
+      "current_drawdown_pct": -10.87,
       "peak_value": 7869.4,
       "max_dd_peak_idx": 5,
       "max_dd_trough_idx": 101,
@@ -9373,8 +9385,8 @@
       "max_dd_recovery_time": "",
       "recovered": false,
       "recovery_hours": null,
-      "underwater_points": 760,
-      "current_underwater_points": 759
+      "underwater_points": 761,
+      "current_underwater_points": 760
     }
   },
   "sector_distribution": {
@@ -9445,11 +9457,11 @@
       "cash": 3509.75,
       "used_margin": 3426.42,
       "realized_pnl": -563.83,
-      "unrealized_pnl": 84.12,
-      "equity": 7020.29,
-      "total_pnl": -479.71,
-      "return_pct": -6.4,
-      "margin_util_pct": 48.81,
+      "unrealized_pnl": 77.86,
+      "equity": 7014.03,
+      "total_pnl": -485.97,
+      "return_pct": -6.48,
+      "margin_util_pct": 48.85,
       "open_positions": 3,
       "max_drawdown_pct": 12.53,
       "max_drawdown_abs": 985.85,
@@ -9483,7 +9495,7 @@
       "pending_rot_exit": "",
       "entry_time": "2026-12-28 23:15",
       "entry_price": 274.79,
-      "last_price": 273.4,
+      "last_price": 273.49,
       "extreme_price": 274.79,
       "trail_stop": 233.5715,
       "init_stop": 233.5715,
@@ -9494,9 +9506,9 @@
         "mode": "rotation",
         "hard_stop": 233.5715,
         "init_stop": 233.5715,
-        "cur_r": -0.0337,
+        "cur_r": -0.0315,
         "ext_r": 0.0,
-        "cur_pct": -0.5058,
+        "cur_pct": -0.4731,
         "ext_pct": 0.0,
         "partial_r": 1.2,
         "r12_trigger": 324.2522,
@@ -9522,8 +9534,8 @@
       "notional": 1390.74,
       "margin_used": 1390.74,
       "weight_pct": 19.8,
-      "unrealized_pnl": -7.03,
-      "return_on_margin_pct": -0.51,
+      "unrealized_pnl": -6.58,
+      "return_on_margin_pct": -0.47,
       "currency": "USDT",
       "short_unit": "U"
     },
@@ -9544,7 +9556,7 @@
       "pending_rot_exit": "",
       "entry_time": "2026-12-28 23:15",
       "entry_price": 729.27,
-      "last_price": 725.42,
+      "last_price": 725.65,
       "extreme_price": 729.27,
       "trail_stop": 619.8795,
       "init_stop": 619.8795,
@@ -9555,9 +9567,9 @@
         "mode": "rotation",
         "hard_stop": 619.8795,
         "init_stop": 619.8795,
-        "cur_r": -0.0352,
+        "cur_r": -0.0331,
         "ext_r": 0.0,
-        "cur_pct": -0.5279,
+        "cur_pct": -0.4964,
         "ext_pct": 0.0,
         "partial_r": 1.2,
         "r12_trigger": 860.5386,
@@ -9583,8 +9595,8 @@
       "notional": 1390.74,
       "margin_used": 1390.74,
       "weight_pct": 19.8,
-      "unrealized_pnl": -7.34,
-      "return_on_margin_pct": -0.53,
+      "unrealized_pnl": -6.9,
+      "return_on_margin_pct": -0.5,
       "currency": "USDT",
       "short_unit": "U"
     },
@@ -9605,7 +9617,7 @@
       "pending_rot_exit": "",
       "entry_time": "2026-12-28 04:00",
       "entry_price": 1.3896,
-      "last_price": 1.6018,
+      "last_price": 1.5864,
       "extreme_price": 1.6389,
       "trail_stop": 1.4750100000000002,
       "init_stop": 1.237782894275562,
@@ -9616,9 +9628,9 @@
         "mode": "crypto_alt",
         "hard_stop": 1.47501,
         "init_stop": 1.23778289,
-        "cur_r": 1.3977,
+        "cur_r": 1.2963,
         "ext_r": 1.6421,
-        "cur_pct": 15.2706,
+        "cur_pct": 14.1623,
         "ext_pct": 17.9404,
         "partial_r": 1.2,
         "r12_trigger": 1.57178053,
@@ -9644,8 +9656,8 @@
       "notional": 644.94,
       "margin_used": 644.94,
       "weight_pct": 9.2,
-      "unrealized_pnl": 98.49,
-      "return_on_margin_pct": 15.27,
+      "unrealized_pnl": 91.34,
+      "return_on_margin_pct": 14.16,
       "currency": "USDT",
       "short_unit": "U"
     }
@@ -18064,6 +18076,17 @@
       "okx_equity": 7010.82,
       "okx_realized": -563.83,
       "okx_unrealized": 74.65,
+      "okx_positions": 3
+    },
+    {
+      "timestamp": "2026-12-30 01:50",
+      "a_share_equity": 300056.11,
+      "a_share_realized": 56.11,
+      "a_share_unrealized": 0,
+      "a_share_positions": 0,
+      "okx_equity": 7014.03,
+      "okx_realized": -563.83,
+      "okx_unrealized": 77.86,
       "okx_positions": 3
     }
   ],
