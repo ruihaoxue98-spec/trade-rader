@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2026-12-30T02:15:58.865346+08:00",
+  "updated_at": "2026-12-30T02:20:45.688747+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300056.11,
@@ -21,7 +21,7 @@
         "entry_time": "2026-12-28T04:00:55.976878+08:00",
         "last_checked_ts": 1798545600000,
         "entry_price": 1.3896,
-        "last_price": 1.587,
+        "last_price": 1.5563,
         "extreme_price": 1.6389,
         "adverse_price": 1.3139,
         "init_stop": 1.237782894275562,
@@ -33,7 +33,7 @@
         "notional": 644.94,
         "margin_used": 644.94,
         "leverage": 1.0,
-        "unrealized_pnl": 91.62,
+        "unrealized_pnl": 77.37,
         "entry_rr": 1.5,
         "stop_updated_ts": 1798560000000,
         "last_atr": 0.09255584942605971
@@ -48,7 +48,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:46+08:00",
         "entry_price": 729.27,
-        "last_price": 725.04,
+        "last_price": 724.49,
         "init_stop": 619.8795,
         "stop_price": 619.8795,
         "trail_stop": 619.8795,
@@ -61,7 +61,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -8.07,
+        "unrealized_pnl": -9.12,
         "entry_rr": "Score:8.1",
         "last_checked_ts": 1798470946685
       },
@@ -75,7 +75,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:47+08:00",
         "entry_price": 274.79,
-        "last_price": 273.21,
+        "last_price": 273.29,
         "init_stop": 233.5715,
         "stop_price": 233.5715,
         "trail_stop": 233.5715,
@@ -88,7 +88,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -8.0,
+        "unrealized_pnl": -7.59,
         "entry_rr": "Score:5.3",
         "last_checked_ts": 1798470947879
       }
