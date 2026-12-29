@@ -337,6 +337,8 @@ def manage_open_position(
     pos["stop_updated_ts"] = stop_updated_ts
     intrabar_check_after_ms = max(check_after_ms, stop_updated_ts)
     intrabar_hit = False
+    hit_bar_open: Optional[float] = None
+    new_bars = closed_df.iloc[0:0]
     latest_closed_ts = last_checked_ts
     last_closed_bar_open_ts: Optional[int] = None
     if "ts" in closed_df.columns and pd.api.types.is_numeric_dtype(closed_df["ts"]):
@@ -350,15 +352,20 @@ def manage_open_position(
         # 仅对严格晚于 max(check_after_ms, stop_updated_ts) 开盘的新 K 线执行盘中击穿检查，
         # 防止某根 K 线先探底后暴涨抬高止损、收盘时被早前低点回溯误平仓
         new_bars = closed_df[bar_open_ts > intrabar_check_after_ms]
+        if not new_bars.empty:
+            new_bars = new_bars.sort_values("ts", kind="mergesort")
         if not new_bars.empty and math.isfinite(old_trail_stop):
             if side == "long":
-                bar_low = float(new_bars["low"].min())
-                if math.isfinite(bar_low) and bar_low <= old_trail_stop:
-                    intrabar_hit = True
+                hit_mask = pd.to_numeric(new_bars["low"], errors="coerce") <= old_trail_stop
             else:
-                bar_high = float(new_bars["high"].max())
-                if math.isfinite(bar_high) and bar_high >= old_trail_stop:
-                    intrabar_hit = True
+                hit_mask = pd.to_numeric(new_bars["high"], errors="coerce") >= old_trail_stop
+            if hit_mask.any():
+                intrabar_hit = True
+                hit_bar = new_bars.loc[hit_mask].iloc[0]
+                if "open" in hit_bar and pd.notna(hit_bar["open"]):
+                    cand_open = float(hit_bar["open"])
+                    if math.isfinite(cand_open) and cand_open > 0:
+                        hit_bar_open = cand_open
     pos["last_checked_ts"] = latest_closed_ts
 
     # 2) 若盘中已触发止损，则不再更新极值与锁盈位（避免反弹后把硬止损误标成移动止盈）
@@ -381,7 +388,12 @@ def manage_open_position(
     ext_r = 0.0
     if not intrabar_hit:
         if side == "long":
-            pos["extreme_price"] = max(float(pos["extreme_price"]), price)
+            ext_candidates = [float(pos["extreme_price"]), price]
+            if not new_bars.empty and "high" in new_bars.columns:
+                nb_high = float(pd.to_numeric(new_bars["high"], errors="coerce").max())
+                if math.isfinite(nb_high) and nb_high > 0:
+                    ext_candidates.append(nb_high)
+            pos["extreme_price"] = max(ext_candidates)
             ext_px = float(pos["extreme_price"])
             if init_risk > 0:
                 cur_r = (price - entry_price) / init_risk
@@ -411,7 +423,12 @@ def manage_open_position(
                     pos["trail_stop"] = max(float(pos["trail_stop"]), cap_stop)
             stop_hit = price <= float(pos["trail_stop"])
         else:
-            pos["extreme_price"] = min(float(pos["extreme_price"]), price)
+            ext_candidates = [float(pos["extreme_price"]), price]
+            if not new_bars.empty and "low" in new_bars.columns:
+                nb_low = float(pd.to_numeric(new_bars["low"], errors="coerce").min())
+                if math.isfinite(nb_low) and nb_low > 0:
+                    ext_candidates.append(nb_low)
+            pos["extreme_price"] = min(ext_candidates)
             ext_px = float(pos["extreme_price"])
             if init_risk > 0:
                 cur_r = (entry_price - price) / init_risk
@@ -487,12 +504,12 @@ def manage_open_position(
 
     exit_category = None
     exit_reason = None
-    if fishtail_exit:
-        exit_category = "鱼尾止盈"
-        exit_reason = f"鱼尾止盈({fishtail_reason})"
-    elif stop_hit:
+    if stop_hit:
         exit_category = "吊灯移动止盈" if pos["be_moved"] else "初始硬止损"
         exit_reason = exit_category
+    elif fishtail_exit:
+        exit_category = "鱼尾止盈"
+        exit_reason = f"鱼尾止盈({fishtail_reason})"
     elif time_stop_hit:
         exit_category = "时间止损"
         exit_reason = f"{time_label}(时间止损)"
@@ -565,10 +582,16 @@ def manage_open_position(
             )
         return
 
-    # 若由盘中破止损触发（且后续反弹），按止损价与现价中更差者结算（既还原真实止损价，也保留跳空滑点）
+    # 若由盘中破止损触发（且后续反弹），按止损价、触发棒开盘价（跳空滑点）与现价中更差者结算
     exit_price = price
     if intrabar_hit and exit_category in ("初始硬止损", "吊灯移动止盈") and math.isfinite(old_trail_stop) and old_trail_stop > 0:
-        exit_price = min(price, old_trail_stop) if side == "long" else max(price, old_trail_stop)
+        has_valid_open = hit_bar_open is not None and math.isfinite(hit_bar_open) and hit_bar_open > 0
+        if side == "long":
+            gap_fill = min(old_trail_stop, hit_bar_open) if has_valid_open else old_trail_stop
+            exit_price = min(price, gap_fill)
+        else:
+            gap_fill = max(old_trail_stop, hit_bar_open) if has_valid_open else old_trail_stop
+            exit_price = max(price, gap_fill)
         pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
 
     # 结算盈亏（含 ETF 免印花税 + 逐仓穿仓封底 -margin_used）
