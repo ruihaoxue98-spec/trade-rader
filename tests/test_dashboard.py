@@ -418,12 +418,14 @@ class TestDashboard(unittest.TestCase):
         html_path = Path(__file__).resolve().parent.parent / "docs" / "index.html"
         content = html_path.read_text(encoding="utf-8")
 
-        # 校验关键 v6 组件、DOM 锚点与渲染函数存在
+        # 校验关键 v6 组件、DOM 锚点、挂单指引弹窗与渲染函数存在
         for token in (
             'id="strategy-status-grid"',
             'id="drawdown-svg"',
             'id="dd-kpis"',
             'id="sector-dist-wrap"',
+            'id="order-guide-modal"',
+            'id="og-body"',
             'data-acc="overview"',
             'data-acc="a_share"',
             'data-acc="okx"',
@@ -431,6 +433,10 @@ class TestDashboard(unittest.TestCase):
             "renderStrategyStatus",
             "renderRiskCharts",
             "renderSectorDistribution",
+            "openOrderGuideModal",
+            "closeOrderGuideModal",
+            "copyTextToClipboard",
+            "挂单指引",
         ):
             self.assertIn(token, content, f"docs/index.html 缺少关键 v6 标识: {token}")
 
@@ -453,6 +459,216 @@ class TestDashboard(unittest.TestCase):
                     0,
                     f"docs/index.html 内联 JS 语法校验失败 (script #{idx}):\n{proc.stderr}",
                 )
+
+    def test_position_order_guide_alt_major_and_rotation(self) -> None:
+        pf = {
+            "created_at": "2026-12-18T14:00:00+08:00",
+            "updated_at": "2026-12-29T09:00:00+08:00",
+            "a_share": {
+                "initial_capital": 300000.0,
+                "cash": 250000.0,
+                "realized_pnl": 0.0,
+                "positions": {
+                    "512480": {
+                        "market": "a_share",
+                        "name": "半导体ETF",
+                        "side": "long",
+                        "entry_tag": "A-核心ETF双周轮动",
+                        "source_tag": "A-Core-ETF-Rot",
+                        "entry_price": 1.0,
+                        "last_price": 1.06,
+                        "init_stop": 0.85,
+                        "trail_stop": 0.85,
+                        "margin_used": 50000.0,
+                        "notional": 50000.0,
+                        "unrealized_pnl": 3000.0,
+                    }
+                },
+            },
+            "okx": {
+                "initial_capital": 7500.0,
+                "cash": 2500.0,
+                "realized_pnl": 0.0,
+                "positions": {
+                    # 1) 山寨币做多（未达 +15% 激活线，故意缺失 init_risk 验证兜底）
+                    "RIVER-USDT-SWAP": {
+                        "market": "okx_crypto",
+                        "name": "RIVER",
+                        "side": "long",
+                        "entry_tag": "买点A-顺势回踩",
+                        "entry_price": 1.4,
+                        "last_price": 1.47,
+                        "extreme_price": 1.54,
+                        "init_stop": 1.26,
+                        "trail_stop": 1.26,
+                        "last_atr": 0.04,
+                        "stop_updated_ts": 1798444800000,
+                        "leverage": 2.0,
+                        "margin_used": 600.0,
+                        "notional": 1200.0,
+                        "unrealized_pnl": 60.0,
+                    },
+                    # 2) 山寨币做多（已达 +25% 激活 10% 峰顶追踪）
+                    "DOGE-USDT-SWAP": {
+                        "market": "okx_crypto",
+                        "name": "DOGE",
+                        "side": "long",
+                        "entry_tag": "买点B-放量突破",
+                        "entry_price": 0.2,
+                        "last_price": 0.24,
+                        "extreme_price": 0.25,
+                        "init_stop": 0.18,
+                        "trail_stop": 0.225,
+                        "init_risk": 0.02,
+                        "last_atr": 0.008,
+                        "be_moved": True,
+                        "step_lock_level": 2,
+                        "leverage": 3.0,
+                        "margin_used": 600.0,
+                        "notional": 1800.0,
+                        "unrealized_pnl": 360.0,
+                    },
+                    # 3) 山寨币做空（已达 +20% 激活 10% 峰顶追踪）
+                    "WLD-USDT-SWAP": {
+                        "market": "okx_crypto",
+                        "name": "WLD",
+                        "side": "short",
+                        "entry_tag": "空点B-放量破位",
+                        "entry_price": 2.0,
+                        "last_price": 1.7,
+                        "extreme_price": 1.6,
+                        "init_stop": 2.2,
+                        "trail_stop": 1.76,
+                        "init_risk": 0.2,
+                        "last_atr": 0.08,
+                        "be_moved": True,
+                        "step_lock_level": 2,
+                        "leverage": 2.0,
+                        "margin_used": 600.0,
+                        "notional": 1200.0,
+                        "unrealized_pnl": 180.0,
+                    },
+                    # 4) BTC 主流币（排除在山寨比例规则外，走 price gap ATR 追踪）
+                    "BTC-USDT-SWAP": {
+                        "market": "okx_crypto",
+                        "name": "BTC",
+                        "side": "long",
+                        "entry_tag": "买点B-放量突破",
+                        "entry_price": 80000.0,
+                        "last_price": 84800.0,
+                        "extreme_price": 86400.0,
+                        "init_stop": 78000.0,
+                        "trail_stop": 84000.0,
+                        "init_risk": 2000.0,
+                        "last_atr": 1200.0,
+                        "be_moved": True,
+                        "step_lock_level": 3,
+                        "leverage": 3.0,
+                        "margin_used": 1000.0,
+                        "notional": 3000.0,
+                        "unrealized_pnl": 180.0,
+                    },
+                    # 5) 美股轮动仓位
+                    "NVDA-USDT-SWAP": {
+                        "market": "okx_us_stock",
+                        "name": "NVDA",
+                        "side": "long",
+                        "entry_tag": "US-D4双周动量轮动",
+                        "source_tag": "US-D4-MomRot",
+                        "entry_price": 150.0,
+                        "last_price": 156.0,
+                        "init_stop": 127.5,
+                        "trail_stop": 127.5,
+                        "leverage": 1.0,
+                        "margin_used": 1200.0,
+                        "notional": 1200.0,
+                        "unrealized_pnl": 48.0,
+                    },
+                },
+            },
+        }
+
+        payload = dashboard.build_dashboard_payload(pf, [], [])
+        pos_map = {p["symbol"]: p for p in payload["positions"]}
+
+        # 山寨币做多（未激活 + init_risk 兜底）
+        river = pos_map["RIVER-USDT-SWAP"]
+        self.assertAlmostEqual(river["init_risk"], 0.14, places=6)
+        self.assertAlmostEqual(river["extreme_price"], 1.54, places=6)
+        self.assertAlmostEqual(river["last_atr"], 0.04, places=6)
+        self.assertEqual(river["stop_updated_ts"], 1798444800000)
+        og_r = river["order_guide"]
+        self.assertEqual(og_r["mode"], "crypto_alt")
+        self.assertAlmostEqual(og_r["hard_stop"], 1.26, places=6)
+        self.assertAlmostEqual(og_r["init_stop"], 1.26, places=6)
+        self.assertAlmostEqual(og_r["cur_pct"], 5.0, places=3)
+        self.assertAlmostEqual(og_r["ext_pct"], 10.0, places=3)
+        self.assertAlmostEqual(og_r["cur_r"], 0.5, places=3)
+        self.assertAlmostEqual(og_r["ext_r"], 1.0, places=3)
+        self.assertAlmostEqual(og_r["r12_trigger"], 1.568, places=6)
+        self.assertAlmostEqual(og_r["r20_trigger"], 1.68, places=6)
+        self.assertAlmostEqual(og_r["r30_trigger"], 1.82, places=6)
+        self.assertAlmostEqual(og_r["r20_lock"], 1.54, places=6)
+        self.assertAlmostEqual(og_r["r30_lock"], 1.68, places=6)
+        self.assertAlmostEqual(og_r["trail_atr_3"], 0.12, places=6)
+        self.assertAlmostEqual(og_r["trail_atr_25"], 0.10, places=6)
+        self.assertAlmostEqual(og_r["alt_trigger_price"], 1.61, places=6)
+        self.assertAlmostEqual(og_r["alt_lock_pct"], 10.0, places=4)
+        self.assertFalse(og_r["alt_activated"])
+        self.assertIsNone(og_r["alt_current_cap"])
+
+        # 山寨币做多（已激活）
+        doge = pos_map["DOGE-USDT-SWAP"]
+        og_d = doge["order_guide"]
+        self.assertEqual(og_d["mode"], "crypto_alt")
+        self.assertTrue(og_d["alt_activated"])
+        self.assertAlmostEqual(og_d["alt_trigger_price"], 0.23, places=6)
+        self.assertAlmostEqual(og_d["alt_current_cap"], 0.225, places=6)
+
+        # 山寨币做空（方向对称计算 + 已激活）
+        wld = pos_map["WLD-USDT-SWAP"]
+        og_w = wld["order_guide"]
+        self.assertEqual(og_w["mode"], "crypto_alt")
+        self.assertAlmostEqual(og_w["cur_pct"], 15.0, places=3)
+        self.assertAlmostEqual(og_w["ext_pct"], 20.0, places=3)
+        self.assertAlmostEqual(og_w["cur_r"], 1.5, places=3)
+        self.assertAlmostEqual(og_w["ext_r"], 2.0, places=3)
+        self.assertAlmostEqual(og_w["r12_trigger"], 1.76, places=6)
+        self.assertAlmostEqual(og_w["r20_trigger"], 1.60, places=6)
+        self.assertAlmostEqual(og_w["r30_trigger"], 1.40, places=6)
+        self.assertAlmostEqual(og_w["r20_lock"], 1.80, places=6)
+        self.assertAlmostEqual(og_w["r30_lock"], 1.60, places=6)
+        self.assertAlmostEqual(og_w["alt_trigger_price"], 1.70, places=6)
+        self.assertAlmostEqual(og_w["alt_lock_pct"], 10.0, places=4)
+        self.assertTrue(og_w["alt_activated"])
+        self.assertAlmostEqual(og_w["alt_current_cap"], 1.76, places=6)
+
+        # BTC 主流币：排除山寨规则，走 ATR price gap
+        btc = pos_map["BTC-USDT-SWAP"]
+        self.assertAlmostEqual(btc["last_atr"], 1200.0, places=4)
+        og_b = btc["order_guide"]
+        self.assertEqual(og_b["mode"], "crypto_major")
+        self.assertAlmostEqual(og_b["hard_stop"], 84000.0, places=4)
+        self.assertAlmostEqual(og_b["cur_r"], 2.4, places=3)
+        self.assertAlmostEqual(og_b["ext_r"], 3.2, places=3)
+        self.assertAlmostEqual(og_b["r12_trigger"], 82400.0, places=4)
+        self.assertAlmostEqual(og_b["trail_atr_3"], 3600.0, places=4)
+        self.assertAlmostEqual(og_b["trail_atr_25"], 3000.0, places=4)
+        self.assertIsNone(og_b["alt_trigger_price"])
+        self.assertIsNone(og_b["alt_lock_pct"])
+        self.assertIsNone(og_b["alt_current_cap"])
+        self.assertFalse(og_b["alt_activated"])
+
+        # 美股 & A 股轮动仓位
+        nvda = pos_map["NVDA-USDT-SWAP"]
+        self.assertEqual(nvda["order_guide"]["mode"], "rotation")
+        self.assertAlmostEqual(nvda["extreme_price"], 156.0, places=4)
+        self.assertEqual(nvda["last_atr"], 0.0)
+        self.assertIsNone(nvda["stop_updated_ts"])
+
+        etf = pos_map["512480"]
+        self.assertEqual(etf["order_guide"]["mode"], "rotation")
+        self.assertAlmostEqual(etf["init_risk"], 0.15, places=6)
 
 
 if __name__ == "__main__":

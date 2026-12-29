@@ -308,6 +308,8 @@ def manage_open_position(
     pnl_ratio = (price - entry_price) / entry_price if side == "long" else (entry_price - price) / entry_price
     pos["unrealized_pnl"] = round(max(notional * pnl_ratio, -margin_used), 2)
     pos["last_price"] = price
+    if atr > 0:
+        pos["last_atr"] = float(atr)
     prev_adv = float(pos.get("adverse_price", entry_price))
     pos["adverse_price"] = min(prev_adv, price) if side == "long" else max(prev_adv, price)
 
@@ -633,6 +635,13 @@ def open_paper_position(
 
     price, stop_price = sig["price"], sig["stop_price"]
     init_risk = abs(price - stop_price)
+    raw_atr = sig.get("atr", 0.0)
+    try:
+        init_atr = float(raw_atr) if raw_atr is not None else 0.0
+    except (TypeError, ValueError):
+        init_atr = 0.0
+    if not (math.isfinite(init_atr) and init_atr > 0):
+        init_atr = 0.0
     partial_r = float(cfg["strategy"].get("partial_tp_r_mult", 1.2))
     tp_target = price + init_risk * partial_r if sig["side"] == "long" else price - init_risk * partial_r
 
@@ -644,7 +653,7 @@ def open_paper_position(
         "entry_time": _now_bj().isoformat(), "last_checked_ts": now_ms, "stop_updated_ts": now_ms,
         "entry_price": price, "last_price": price,
         "extreme_price": price, "adverse_price": price, "init_stop": stop_price, "trail_stop": stop_price,
-        "init_risk": init_risk, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
+        "init_risk": init_risk, "last_atr": init_atr, "be_moved": False, "partial_tp_done": False, "step_lock_level": 0,
         "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
         "unrealized_pnl": 0.0, "entry_rr": round(sig["rr"], 2),
     }

@@ -889,6 +889,248 @@
       display: block;
     }
 
+    /* Position Order Guide Modal */
+    .og-panel {
+      max-width: 780px;
+    }
+    .og-body {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .og-section {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+    .og-section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+    .og-section-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .og-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--accent-bg);
+      color: var(--accent);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .og-status-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .og-stat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 11px;
+    }
+    .og-stat-box .k-label {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .og-stat-box .k-val {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      margin-top: 3px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      word-break: break-all;
+    }
+    .og-stat-box .k-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .og-order-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .og-order-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .og-order-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .og-param-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .og-param-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .og-param-label {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .og-val-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 4px;
+      font-family: var(--font-mono);
+      font-size: 14.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    .og-param-note {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+    .og-highlight-banner {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--up-bg);
+      border: 1px solid rgba(5, 150, 105, 0.28);
+      color: var(--up);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .og-warn-banner {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--warn-bg);
+      border: 1px solid rgba(180, 83, 9, 0.28);
+      color: var(--warn);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .og-info-banner {
+      padding: 12px 14px;
+      border-radius: 9px;
+      background: var(--blue-bg);
+      border: 1px solid rgba(37, 99, 235, 0.26);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .og-info-banner strong { color: var(--blue); }
+    .og-inline-val {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+    .copy-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-soft);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-bg);
+    }
+    .copy-btn.copied {
+      border-color: var(--up);
+      color: var(--up);
+      background: var(--up-bg);
+    }
+    .og-ladder-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .og-ladder-table th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .og-ladder-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    .og-ladder-table tbody tr:last-child td { border-bottom: none; }
+    .og-ladder-table th.num, .og-ladder-table td.num { text-align: right; }
+    .og-sub-note {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 680px) {
+      .og-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .og-param-grid { grid-template-columns: 1fr; }
+    }
+
     /* Mobile Portrait Responsive Refinements */
     @media (max-width: 768px) {
       .container { padding: 14px 12px 44px; }
@@ -908,6 +1150,7 @@
       .scroll-hint { display: block; }
       .table-wrap { border: 1px solid var(--border); background: var(--surface); }
       table { min-width: 640px; font-size: 12px; }
+      .og-ladder-table { min-width: 460px; font-size: 12px; }
       thead th, tbody td { padding: 8px 7px; }
       .chart-stage, .chart-stage svg { min-height: 220px; height: 220px; }
       .dd-stage, .dd-stage svg { min-height: 165px; height: 165px; }
@@ -915,6 +1158,7 @@
       .modal-panel { padding: 14px 14px 18px; max-height: 94vh; }
       .modal-title-row h3 { font-size: 16px; }
       .modal-chart-stage, .modal-chart-stage svg { min-height: 240px; height: 240px; }
+      .og-section { padding: 11px 12px; }
     }
   </style>
 </head>
@@ -1054,11 +1298,25 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="order-guide-modal" role="dialog" aria-modal="true" aria-labelledby="og-title">
+    <div class="modal-panel og-panel">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title-row" id="og-title"></div>
+          <div class="modal-meta" id="og-meta"></div>
+        </div>
+        <button class="modal-close" id="og-close-btn" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="og-body" id="og-body"></div>
+    </div>
+  </div>
+
   <script>
     const STATE = {
       data: null,
       tracks: null,
       activeTrade: null,
+      activePosition: null,
       modalChartMode: 'price',
       chartAcc: 'overview',
       posMarket: 'all',
@@ -1838,11 +2096,470 @@
       `;
     }
 
+    function fmtCopyPrice(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '0';
+      const a = Math.abs(n);
+      if (a === 0) return '0';
+      if (a >= 1000) return n.toFixed(2);
+      if (a >= 10) return n.toFixed(3);
+      if (a >= 1) return n.toFixed(4);
+      if (a >= 0.01) return n.toFixed(5);
+      const digits = Math.min(10, Math.max(5, -Math.floor(Math.log10(a)) + 3));
+      return n.toFixed(digits);
+    }
+
+    function copyBtnHtml(rawVal, label = '复制') {
+      const val = String(rawVal ?? '').trim();
+      if (!val) return '';
+      return `<button type="button" class="copy-btn" data-copy="${esc(val)}" title="复制 ${esc(val)}">${esc(label)}</button>`;
+    }
+
+    function copyTextToClipboard(text, btnEl) {
+      const finish = () => {
+        if (!btnEl) return;
+        const orig = btnEl.dataset.origLabel || btnEl.textContent || '复制';
+        btnEl.dataset.origLabel = orig;
+        btnEl.textContent = '已复制';
+        btnEl.classList.add('copied');
+        clearTimeout(btnEl._copyTimer);
+        btnEl._copyTimer = setTimeout(() => {
+          btnEl.textContent = orig;
+          btnEl.classList.remove('copied');
+        }, 1600);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(finish).catch(() => {
+          fallbackCopyText(text);
+          finish();
+        });
+      } else {
+        fallbackCopyText(text);
+        finish();
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+    }
+
+    function resolveOrderGuide(p) {
+      if (p && p.order_guide && typeof p.order_guide === 'object') {
+        return p.order_guide;
+      }
+      const isLong = p.side !== 'short';
+      const sign = isLong ? 1 : -1;
+      const entry = Number(p.entry_price || 0);
+      const last = Number(p.last_price || entry);
+      const extreme = Number(p.extreme_price || last);
+      const hardStop = Number(p.trail_stop || p.init_stop || 0);
+      const initStop = Number(p.init_stop || hardStop);
+      const initRisk = Number(p.init_risk || 0) > 0 ? Number(p.init_risk) : Math.abs(entry - initStop);
+      const lastAtr = Math.max(Number(p.last_atr || 0), 0);
+      const isRot = Boolean(
+        p.is_rotation ||
+        p.rotation_type ||
+        p.source_tag === 'US-D4-MomRot' ||
+        p.source_tag === 'A-Core-ETF-Rot' ||
+        p.source_tag === 'A-Sat-Stock-Rot'
+      );
+      const majorSyms = new Set(['BTC-USDT-SWAP', 'ETH-USDT-SWAP']);
+      let mode = 'standard';
+      if (isRot) mode = 'rotation';
+      else if (p.market === 'okx_crypto') mode = majorSyms.has(p.symbol) ? 'crypto_major' : 'crypto_alt';
+
+      const curPct = entry > 0 ? ((last - entry) / entry * 100 * sign) : 0;
+      const extPct = entry > 0 ? ((extreme - entry) / entry * 100 * sign) : 0;
+      const curR = initRisk > 0 ? ((last - entry) / initRisk * sign) : 0;
+      const extR = initRisk > 0 ? ((extreme - entry) / initRisk * sign) : 0;
+      const px = v => (entry > 0 ? Math.max(v, 0) : 0);
+      const beOffset = entry > 0 ? Math.max(entry * 0.0035, 0.25 * initRisk) : 0;
+      const altTrigPct = 15.0;
+      const altLockPct = 10.0;
+      const altActivated = mode === 'crypto_alt' && extPct >= altTrigPct;
+      return {
+        mode,
+        hard_stop: hardStop,
+        init_stop: initStop,
+        cur_r: curR,
+        ext_r: extR,
+        cur_pct: curPct,
+        ext_pct: extPct,
+        partial_r: 1.2,
+        r12_trigger: px(entry + sign * 1.2 * initRisk),
+        r12_lock: px(entry + sign * beOffset),
+        r20_trigger: px(entry + sign * 2.0 * initRisk),
+        r20_lock: px(entry + sign * 1.0 * initRisk),
+        r30_trigger: px(entry + sign * 3.0 * initRisk),
+        r30_lock: px(entry + sign * 2.0 * initRisk),
+        trail_atr_mult: 3.0,
+        trail_atr_mult_tight: 2.5,
+        trail_atr_3: lastAtr * 3.0,
+        trail_atr_25: lastAtr * 2.5,
+        alt_trigger_pct: mode === 'crypto_alt' ? altTrigPct : null,
+        alt_lock_pct: mode === 'crypto_alt' ? altLockPct : null,
+        alt_trigger_price: mode === 'crypto_alt' ? px(entry * (1 + sign * altTrigPct / 100)) : null,
+        alt_activated: altActivated,
+        alt_current_cap: altActivated ? px(extreme * (1 - sign * altLockPct / 100)) : null,
+      };
+    }
+
+    function openOrderGuideModal(pos) {
+      STATE.activePosition = pos;
+      const modal = document.getElementById('order-guide-modal');
+      const og = resolveOrderGuide(pos);
+      const isLong = pos.side !== 'short';
+      const sideCn = isLong ? '做多' : '做空';
+      const sideCls = isLong ? 'up' : 'down';
+      const levVal = Math.max(1, Math.round(Number(pos.leverage || 1)));
+      const levTxt = pos.account === 'okx' ? `${levVal}x` : '现货 1x';
+      const entryP = Number(pos.entry_price || 0);
+      const lastP = Number(pos.last_price || entryP);
+      const extremeP = Number(pos.extreme_price || lastP);
+      const initRisk = Number(pos.init_risk || 0) > 0
+        ? Number(pos.init_risk)
+        : Math.abs(entryP - Number(og.init_stop || pos.init_stop || 0));
+      const lastAtr = Math.max(Number(pos.last_atr || 0), 0);
+      const curPct = Number(og.cur_pct || 0);
+      const extPct = Number(og.ext_pct || 0);
+      const curR = Number(og.cur_r || 0);
+      const extR = Number(og.ext_r || 0);
+      const modeMeta = {
+        crypto_alt: { label: '山寨币 · 比例追踪', cls: 'half' },
+        crypto_major: { label: '主流币 · ATR价距', cls: 'lock' },
+        rotation: { label: '低频轮动', cls: 'rot' },
+        standard: { label: '标准趋势', cls: 'neutral' },
+      }[og.mode] || { label: '挂单指引', cls: 'neutral' };
+
+      document.getElementById('og-title').innerHTML = `
+        <h3>${esc(pos.name)} <span style="color:var(--muted);font-weight:500;font-size:14px">${esc(pos.symbol)}</span></h3>
+        <span class="pill neutral sm">${esc(pos.market_label || pos.market)}</span>
+        <span class="pill ${sideCls} sm">${sideCn} ${esc(levTxt)}</span>
+        <span class="pill ${modeMeta.cls} sm">${esc(modeMeta.label)}</span>
+      `;
+
+      const stopTsTxt = pos.stop_updated_ts
+        ? ` ｜ 止损更新 ${new Date(Number(pos.stop_updated_ts)).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+        : '';
+      document.getElementById('og-meta').textContent =
+        `建仓 ${pos.entry_time || '—'} ｜ ${pos.entry_tag || '—'} ｜ 仓位 ${fmtNum(pos.margin_used, 0)} ${pos.short_unit || 'U'} (${Number(pos.weight_pct || 0).toFixed(1)}%)${stopTsTxt}`;
+
+      // Block 1: 当前状态
+      const atrBoxVal = lastAtr > 0
+        ? `<span>${fmtPrice(lastAtr)}</span>${copyBtnHtml(fmtCopyPrice(lastAtr))}`
+        : `<span style="color:var(--muted)">暂缺</span>`;
+      const atrBoxSub = lastAtr > 0
+        ? `${og.trail_atr_mult || 3}×=${fmtPrice(og.trail_atr_3)} · ${og.trail_atr_mult_tight || 2.5}×=${fmtPrice(og.trail_atr_25)}`
+        : '待下轮巡检写入最新 ATR';
+      const statusHtml = `
+        <div class="og-section">
+          <div class="og-section-head">
+            <div class="og-section-title"><span class="og-step-num">1</span>当前状态</div>
+            <span class="pill ${pos.be_moved ? 'lock' : 'neutral'} sm">${pos.be_moved ? '🔒 已脱离成本锁盈' : '初始风控阶段'}</span>
+          </div>
+          <div class="og-status-grid">
+            <div class="og-stat-box">
+              <div class="k-label">入场价 → 现价</div>
+              <div class="k-val"><span>${fmtPrice(entryP)} → ${fmtPrice(lastP)}</span></div>
+              <div class="k-sub">${sideCn} · ${esc(levTxt)} · 名义 ${fmtNum(pos.notional, 0)} ${esc(pos.short_unit || '')}</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">持仓极值价（${isLong ? '最高' : '最低'}）</div>
+              <div class="k-val"><span>${fmtPrice(extremeP)}</span>${copyBtnHtml(fmtCopyPrice(extremeP))}</div>
+              <div class="k-sub">用于计算最大浮盈与移动止盈线</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">当前浮盈（价格% / R倍数）</div>
+              <div class="k-val ${clsSign(curPct)}">${fmtSigned(curPct, 2, '%')} / ${fmtSigned(curR, 2)}R</div>
+              <div class="k-sub">账面 ${fmtSigned(pos.unrealized_pnl, 2)} ${esc(pos.short_unit || '')} (${fmtSigned(pos.return_on_margin_pct, 2, '%')})</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">历史最大浮盈（ext）</div>
+              <div class="k-val ${clsSign(extPct)}">${fmtSigned(extPct, 2, '%')} / ${fmtSigned(extR, 2)}R</div>
+              <div class="k-sub">阶段锁盈档位：${Number(pos.step_lock_level || 0) > 0 ? `${pos.step_lock_level}R 阶梯` : (pos.be_moved ? '已保本' : '未触发')}</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">1R 风险距</div>
+              <div class="k-val"><span>${fmtPrice(initRisk)}</span>${initRisk > 0 ? copyBtnHtml(fmtCopyPrice(initRisk)) : ''}</div>
+              <div class="k-sub">初始止损 ${fmtPrice(og.init_stop)}</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">最新 ATR（4H/LTF）</div>
+              <div class="k-val">${atrBoxVal}</div>
+              <div class="k-sub">${esc(atrBoxSub)}</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Block 2: OKX 实盘挂单操作步骤
+      const hardStopStr = fmtCopyPrice(og.hard_stop);
+      let stepsContentHtml = '';
+      if (og.mode === 'crypto_alt') {
+        const trigPct = Number(og.alt_trigger_pct ?? 15);
+        const lockPct = Number(og.alt_lock_pct ?? 10);
+        const trigPxStr = fmtCopyPrice(og.alt_trigger_price);
+        const capPxStr = og.alt_current_cap ? fmtCopyPrice(og.alt_current_cap) : '';
+        const actBanner = og.alt_activated && og.alt_current_cap
+          ? `
+            <div class="og-highlight-banner">
+              <span>✅ 已激活山寨峰顶锁盈（历史最大浮盈 +${fmtNum(extPct, 2)}% ≥ ${trigPct}%），当前追踪保护线：</span>
+              <span class="og-inline-val"><strong>${fmtPrice(og.alt_current_cap)}</strong>${copyBtnHtml(capPxStr)}</span>
+            </div>
+          `
+          : `<div class="og-sub-note">当前历史最大浮盈 ${fmtSigned(extPct, 2, '%')}，未达 ${trigPct}% 激活线；提前挂好第 2 单即可自动等待激活。</div>`;
+        stepsContentHtml = `
+          <div class="og-order-list">
+            <div class="og-order-card">
+              <div class="og-order-head">
+                <span>第 1 单 · 普通止损单（100% 仓位）</span>
+                <span class="pill ${pos.be_moved ? 'lock' : 'down'} sm">${pos.be_moved ? '兜底防暴跌 / 已锁盈' : '兜底防暴跌 / 锁盈'}</span>
+              </div>
+              <div class="og-param-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">触发价格（止损价）</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.hard_stop)}</span>${copyBtnHtml(hardStopStr)}</div>
+                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">风控说明</div>
+                  <div class="og-val-row" style="font-size:13px;font-weight:600"><span>${pos.be_moved ? '当前已上移锁盈止损' : '初始硬止损兜底'}</span></div>
+                  <div class="og-param-note">初始止损 ${fmtPrice(og.init_stop)} → 当前生效 ${fmtPrice(og.hard_stop)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="og-order-card">
+              <div class="og-order-head">
+                <span>第 2 单 · 移动止盈止损（选【比例】，100% 仓位）</span>
+                <span class="pill half sm">山寨币专用 · 比例回调</span>
+              </div>
+              <div class="og-param-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">激活价格（${isLong ? '+' : '-'}${trigPct}% 激活）</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.alt_trigger_price)}</span>${copyBtnHtml(trigPxStr)}</div>
+                  <div class="og-param-note">价格触达后开始跟踪极值并动态移动止盈</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">回调幅度（比例）</div>
+                  <div class="og-val-row"><span>${lockPct}%</span>${copyBtnHtml(String(lockPct))}</div>
+                  <div class="og-param-note">OKX 移动止盈选择「比例」模式填入 ${lockPct}</div>
+                </div>
+              </div>
+              ${actBanner}
+            </div>
+          </div>
+        `;
+      } else if (og.mode === 'crypto_major') {
+        const r12Str = fmtCopyPrice(og.r12_trigger);
+        const multBase = Number(og.trail_atr_mult || 3.0);
+        const multTight = Number(og.trail_atr_mult_tight || 2.5);
+        const isTight = extR >= 3.0;
+        const activeGap = isTight ? Number(og.trail_atr_25 || 0) : Number(og.trail_atr_3 || 0);
+        const activeGapStr = fmtCopyPrice(activeGap);
+        const gapBoxHtml = lastAtr > 0
+          ? `
+            <div class="og-param-item">
+              <div class="og-param-label">回调价距（${isTight ? `已收紧 ${multTight}×ATR` : `常规 ${multBase}×ATR`}）</div>
+              <div class="og-val-row"><span>${fmtPrice(activeGap)}</span>${copyBtnHtml(activeGapStr)}</div>
+              <div class="og-param-note">${isTight
+                ? `常规 ${multBase}×ATR 为 ${fmtPrice(og.trail_atr_3)}`
+                : `达到 3.0R 后收紧为 ${multTight}×ATR = ${fmtPrice(og.trail_atr_25)}`}</div>
+            </div>
+          `
+          : `
+            <div class="og-param-item">
+              <div class="og-param-label">回调价距（ATR 价距）</div>
+              <div class="og-val-row" style="font-size:13px;color:var(--warn)"><span>暂缺 ATR</span></div>
+              <div class="og-param-note">暂缺 ATR，待下轮巡检更新后自动给出 ${multBase}×/${multTight}×ATR 价距</div>
+            </div>
+          `;
+        let extraBanner = '';
+        if (lastAtr > 0 && isTight) {
+          extraBanner = `
+            <div class="og-warn-banner">
+              <span>⚡ 历史最大浮盈已达 ${fmtNum(extR, 2)}R (≥ 3.0R)，请将回调价距收紧为 ${multTight}×ATR：</span>
+              <span class="og-inline-val"><strong>${fmtPrice(og.trail_atr_25)}</strong>${copyBtnHtml(fmtCopyPrice(og.trail_atr_25))}</span>
+            </div>
+          `;
+        } else if (lastAtr > 0) {
+          extraBanner = `
+            <div class="og-sub-note">
+              3.0R 收紧档备用价距（${multTight}×ATR）：
+              <span class="og-inline-val"><strong>${fmtPrice(og.trail_atr_25)}</strong>${copyBtnHtml(fmtCopyPrice(og.trail_atr_25))}</span>
+            </div>
+          `;
+        } else {
+          extraBanner = `<div class="og-warn-banner"><span>⚠️ 暂缺最新 ATR 数据（旧仓位首次升级），待下轮巡检自动补齐 ATR 后即可直接复制价距。</span></div>`;
+        }
+        stepsContentHtml = `
+          <div class="og-order-list">
+            <div class="og-order-card">
+              <div class="og-order-head">
+                <span>第 1 单 · 普通止损单（100% 仓位）</span>
+                <span class="pill ${pos.be_moved ? 'lock' : 'down'} sm">${pos.be_moved ? '兜底防暴跌 / 已锁盈' : '兜底防暴跌 / 锁盈'}</span>
+              </div>
+              <div class="og-param-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">触发价格（止损价）</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.hard_stop)}</span>${copyBtnHtml(hardStopStr)}</div>
+                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">止损演进</div>
+                  <div class="og-val-row" style="font-size:13px;font-weight:600"><span>${fmtPrice(og.init_stop)} → ${fmtPrice(og.hard_stop)}</span></div>
+                  <div class="og-param-note">突破 1.2R/2R/3R 阶梯后同步抬高第 1 单止损价</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="og-order-card">
+              <div class="og-order-head">
+                <span>第 2 单 · 移动止盈止损（选【价距】，100% 仓位）</span>
+                <span class="pill lock sm">主流币专用 · ATR 价距</span>
+              </div>
+              <div class="og-param-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">激活价格（${og.partial_r || 1.2}R 激活）</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.r12_trigger)}</span>${copyBtnHtml(r12Str)}</div>
+                  <div class="og-param-note">价格触达 1.2R 后开启吊灯移动追踪</div>
+                </div>
+                ${gapBoxHtml}
+              </div>
+              ${extraBanner}
+            </div>
+          </div>
+        `;
+      } else if (og.mode === 'rotation') {
+        const ruleTxt = pos.rotation_rule || '双周/月度动量轮动';
+        const pendTxt = pos.pending_rot_exit ? `<div class="og-warn-banner" style="margin-top:10px"><span>⏳ 待 T+1 平仓原因：${esc(pos.pending_rot_exit)}</span></div>` : '';
+        stepsContentHtml = `
+          <div class="og-info-banner">
+            <strong>低频轮动策略，无需挂盘中移动止盈；仅按双周/月度调仓及大盘门控警报执行。</strong>
+            <div style="margin-top:6px;font-size:12px;color:var(--ink-soft)">
+              当前退出机制：<code>${esc(ruleTxt)}</code>${pos.sector ? ` ｜ 行业标签：<code>${esc(pos.sector)}</code>` : ''}
+            </div>
+          </div>
+          ${pendTxt}
+        `;
+      } else {
+        const r12Str = fmtCopyPrice(og.r12_trigger);
+        stepsContentHtml = `
+          <div class="og-order-list">
+            <div class="og-order-card">
+              <div class="og-order-head">
+                <span>止损与追踪参考</span>
+                <span class="pill neutral sm">标准趋势仓位</span>
+              </div>
+              <div class="og-param-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">当前生效止损价</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.hard_stop)}</span>${copyBtnHtml(hardStopStr)}</div>
+                  <div class="og-param-note">初始硬止损 ${fmtPrice(og.init_stop)}</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">1.2R 保本激活价</div>
+                  <div class="og-val-row"><span>${fmtPrice(og.r12_trigger)}</span>${copyBtnHtml(r12Str)}</div>
+                  <div class="og-param-note">${lastAtr > 0 ? `3×ATR 价距 ${fmtPrice(og.trail_atr_3)}` : '暂缺 ATR 待下轮巡检更新'}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const stepsHtml = `
+        <div class="og-section">
+          <div class="og-section-head">
+            <div class="og-section-title"><span class="og-step-num">2</span>OKX 实盘挂单操作步骤</div>
+            <span class="pill ${modeMeta.cls} sm">${esc(modeMeta.label)}</span>
+          </div>
+          ${stepsContentHtml}
+        </div>
+      `;
+
+      // Block 3: R 倍数阶梯参考表
+      const partialR = Number(og.partial_r || 1.2);
+      const r12Reached = extR >= partialR || Boolean(pos.be_moved);
+      const r20Reached = extR >= 2.0 || Number(pos.step_lock_level || 0) >= 2;
+      const r30Reached = extR >= 3.0 || Number(pos.step_lock_level || 0) >= 3;
+      const ladderRows = [
+        {
+          label: `${partialR}R 保本`,
+          desc: '脱离成本 + 手续费缓冲',
+          trig: og.r12_trigger,
+          lock: og.r12_lock,
+          reached: r12Reached,
+        },
+        {
+          label: '2.0R 锁 1R',
+          desc: '阶梯上移锁定 1R 利润',
+          trig: og.r20_trigger,
+          lock: og.r20_lock,
+          reached: r20Reached,
+        },
+        {
+          label: '3.0R 锁 2R',
+          desc: '锁 2R + 吊灯收紧至 2.5×ATR',
+          trig: og.r30_trigger,
+          lock: og.r30_lock,
+          reached: r30Reached,
+        },
+      ];
+      const ladderHtml = `
+        <div class="og-section">
+          <div class="og-section-head">
+            <div class="og-section-title"><span class="og-step-num">3</span>R 倍数阶梯参考表</div>
+            <span class="pill neutral sm">1R = ${fmtPrice(initRisk)}</span>
+          </div>
+          <div class="table-wrap">
+            <table class="og-ladder-table">
+              <thead>
+                <tr>
+                  <th>阶梯档位</th>
+                  <th class="num">触发价格</th>
+                  <th class="num">对应锁盈止损价</th>
+                  <th class="num">达成状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${ladderRows.map(row => `
+                  <tr>
+                    <td><strong>${esc(row.label)}</strong><span class="exc-sub">${esc(row.desc)}</span></td>
+                    <td class="num"><span class="og-inline-val">${fmtPrice(row.trig)}${copyBtnHtml(fmtCopyPrice(row.trig))}</span></td>
+                    <td class="num"><span class="og-inline-val">${fmtPrice(row.lock)}${copyBtnHtml(fmtCopyPrice(row.lock))}</span></td>
+                    <td class="num"><span class="pill ${row.reached ? 'up' : 'neutral'} sm">${row.reached ? '✓ 已达成' : '未达成'}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${og.mode === 'rotation' ? '<div class="og-sub-note">注：轮动策略仅作波动参考，不按盘中 R 倍数机械止盈止损。</div>' : ''}
+        </div>
+      `;
+
+      document.getElementById('og-body').innerHTML = statusHtml + stepsHtml + ladderHtml;
+      modal.classList.add('open');
+    }
+
+    function closeOrderGuideModal() {
+      STATE.activePosition = null;
+      document.getElementById('order-guide-modal').classList.remove('open');
+    }
+
     function renderPositions() {
       renderSectorDistribution();
       const all = STATE.data.positions || [];
       const list = STATE.posMarket === 'all' ? all : all.filter(p => p.market === STATE.posMarket);
-      document.getElementById('positions-heading').textContent = `当前持仓明细（${list.length} 笔）`;
+      document.getElementById('positions-heading').textContent = `当前持仓明细（${list.length} 笔 · 点击行查看挂单指引）`;
       const wrap = document.getElementById('positions-wrap');
       if (!list.length) {
         wrap.innerHTML = '<div class="empty-state">当前筛选条件下暂无持仓</div>';
@@ -1860,10 +2577,11 @@
               <th class="num">止损 / 退出机制</th>
               <th class="num">占用资金 (占比)</th>
               <th class="num">浮盈亏 (收益%)</th>
+              <th class="num">操作</th>
             </tr>
           </thead>
           <tbody>
-            ${list.map(p => {
+            ${list.map((p, idx) => {
               const sideCn = p.side === 'long' ? '多' : '空';
               const sideCls = p.side === 'long' ? 'up' : 'down';
               const isACore = p.rotation_type === 'a_core_etf' || p.source_tag === 'A-Core-ETF-Rot' || String(p.entry_tag || '').includes('核心ETF双周轮动');
@@ -1894,7 +2612,7 @@
                 stopCell = `${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}`;
               }
               return `
-                <tr>
+                <tr class="clickable-row" data-pos-idx="${idx}" title="点击查看 ${esc(p.name)} 实盘挂单操作指引">
                   <td><span class="pill neutral sm">${esc(p.market_label)}</span></td>
                   <td>
                     <span class="sym-main">${esc(p.name)}</span>
@@ -1908,12 +2626,22 @@
                   <td class="num">${stopCell}</td>
                   <td class="num">${fmtNum(p.margin_used, 0)} ${p.short_unit} <span style="color:var(--muted)">(${Number(p.weight_pct || 0).toFixed(1)}%)</span></td>
                   <td class="num ${clsSign(p.unrealized_pnl)}"><strong>${fmtSigned(p.unrealized_pnl, 2)} ${p.short_unit}</strong> (${fmtSigned(p.return_on_margin_pct, 2, '%')})</td>
+                  <td class="num"><span class="chart-link-pill">挂单指引</span></td>
                 </tr>
               `;
             }).join('')}
           </tbody>
         </table>
       `;
+
+      wrap.querySelectorAll('tbody tr.clickable-row').forEach(tr => {
+        tr.addEventListener('click', () => {
+          const idx = Number(tr.dataset.posIdx);
+          if (Number.isInteger(idx) && list[idx]) {
+            openOrderGuideModal(list[idx]);
+          }
+        });
+      });
     }
 
     function formatBucketPnlCell(r) {
@@ -2464,8 +3192,22 @@
       document.getElementById('trade-modal').addEventListener('click', e => {
         if (e.target.id === 'trade-modal') closeTradeModal();
       });
+      document.getElementById('og-close-btn').addEventListener('click', closeOrderGuideModal);
+      document.getElementById('order-guide-modal').addEventListener('click', e => {
+        if (e.target.id === 'order-guide-modal') closeOrderGuideModal();
+      });
+      document.getElementById('og-body').addEventListener('click', e => {
+        const btn = e.target.closest('.copy-btn');
+        if (btn && btn.dataset.copy !== undefined) {
+          e.stopPropagation();
+          copyTextToClipboard(btn.dataset.copy, btn);
+        }
+      });
       document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && STATE.activeTrade) closeTradeModal();
+        if (e.key === 'Escape') {
+          if (STATE.activePosition) closeOrderGuideModal();
+          else if (STATE.activeTrade) closeTradeModal();
+        }
       });
       document.getElementById('trade-search').addEventListener('input', e => {
         STATE.tradeSearch = e.target.value;
