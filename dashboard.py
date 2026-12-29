@@ -669,12 +669,132 @@ def render_equity_svg(
     return svg
 
 
+def _build_order_guide(
+    *,
+    market: str,
+    symbol: str,
+    side: str,
+    is_rotation: bool,
+    entry_p: float,
+    last_p: float,
+    extreme_p: float,
+    stop_p: float,
+    init_stop: float,
+    init_risk: float,
+    last_atr: float,
+    strategy_cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """预计算持仓实盘挂单指引参数（山寨币比例追踪 / 主流币 ATR 价距 / 轮动 / 标准）。"""
+    s = strategy_cfg or {}
+    is_long = str(side or "long").strip().lower() != "short"
+    sign = 1.0 if is_long else -1.0
+
+    raw_exclude = s.get("crypto_alt_peak_dd_exclude_symbols")
+    if isinstance(raw_exclude, (list, tuple, set)):
+        alt_exclude = {str(x).strip() for x in raw_exclude if str(x).strip()}
+    else:
+        alt_exclude = {"BTC-USDT-SWAP", "ETH-USDT-SWAP"}
+
+    if is_rotation:
+        mode = "rotation"
+    elif market == "okx_crypto":
+        mode = "crypto_major" if str(symbol).strip() in alt_exclude else "crypto_alt"
+    else:
+        mode = "standard"
+
+    cur_pct_raw = ((last_p - entry_p) / entry_p * 100.0 * sign) if entry_p > 0 else 0.0
+    ext_pct_raw = ((extreme_p - entry_p) / entry_p * 100.0 * sign) if entry_p > 0 else 0.0
+    cur_r_raw = ((last_p - entry_p) / init_risk * sign) if init_risk > 0 else 0.0
+    ext_r_raw = ((extreme_p - entry_p) / init_risk * sign) if init_risk > 0 else 0.0
+
+    partial_r = _safe_float(s.get("partial_tp_r_mult"), 1.2)
+    be_buf_pct = _safe_float(s.get("be_buffer_pct"), 0.35) / 100.0
+    be_lock_r = _safe_float(s.get("be_lock_r_mult"), 0.25)
+    lock_2r_floor = _safe_float(s.get("step_lock_2r_floor"), 1.0)
+    lock_3r_floor = _safe_float(s.get("step_lock_3r_floor"), 2.0)
+    trail_atr_mult = _safe_float(s.get("trail_atr_mult"), 3.0)
+    trail_atr_mult_tight = _safe_float(s.get("trail_atr_mult_tight"), 2.5)
+
+    def _px(val: float) -> float:
+        return round(max(val, 0.0), 8) if entry_p > 0 else 0.0
+
+    be_offset = max(entry_p * be_buf_pct, be_lock_r * init_risk) if entry_p > 0 else 0.0
+    r12_trigger = _px(entry_p + sign * partial_r * init_risk)
+    r12_lock = _px(entry_p + sign * be_offset)
+    r20_trigger = _px(entry_p + sign * 2.0 * init_risk)
+    r20_lock = _px(entry_p + sign * lock_2r_floor * init_risk)
+    r30_trigger = _px(entry_p + sign * 3.0 * init_risk)
+    r30_lock = _px(entry_p + sign * lock_3r_floor * init_risk)
+
+    safe_atr = max(last_atr, 0.0)
+    trail_atr_3 = round(safe_atr * trail_atr_mult, 8)
+    trail_atr_25 = round(safe_atr * trail_atr_mult_tight, 8)
+
+    alt_trigger_pct: Optional[float] = None
+    alt_lock_pct: Optional[float] = None
+    alt_trigger_price: Optional[float] = None
+    alt_activated = False
+    alt_current_cap: Optional[float] = None
+
+    if mode == "crypto_alt":
+        trig_pct = _safe_float(s.get("crypto_alt_peak_dd_trigger_pct"), 15.0)
+        lock_pct = _safe_float(s.get("crypto_alt_peak_dd_lock_pct"), 10.0)
+        alt_trigger_pct = round(trig_pct, 4)
+        alt_lock_pct = round(lock_pct, 4)
+        if entry_p > 0:
+            alt_trigger_price = round(
+                max(entry_p * (1.0 + sign * trig_pct / 100.0), 0.0),
+                8,
+            )
+        else:
+            alt_trigger_price = 0.0
+        if trig_pct > 0 and lock_pct > 0 and ext_pct_raw >= trig_pct:
+            alt_activated = True
+            if extreme_p > 0:
+                alt_current_cap = round(
+                    max(extreme_p * (1.0 - sign * lock_pct / 100.0), 0.0),
+                    8,
+                )
+
+    return {
+        "mode": mode,
+        "hard_stop": round(stop_p, 8),
+        "init_stop": round(init_stop, 8),
+        "cur_r": round(cur_r_raw, 4),
+        "ext_r": round(ext_r_raw, 4),
+        "cur_pct": round(cur_pct_raw, 4),
+        "ext_pct": round(ext_pct_raw, 4),
+        "partial_r": partial_r,
+        "r12_trigger": r12_trigger,
+        "r12_lock": r12_lock,
+        "r20_trigger": r20_trigger,
+        "r20_lock": r20_lock,
+        "r30_trigger": r30_trigger,
+        "r30_lock": r30_lock,
+        "trail_atr_mult": trail_atr_mult,
+        "trail_atr_mult_tight": trail_atr_mult_tight,
+        "trail_atr_3": trail_atr_3,
+        "trail_atr_25": trail_atr_25,
+        "alt_trigger_pct": alt_trigger_pct,
+        "alt_lock_pct": alt_lock_pct,
+        "alt_trigger_price": alt_trigger_price,
+        "alt_activated": alt_activated,
+        "alt_current_cap": alt_current_cap,
+    }
+
+
 def _collect_open_positions(
     portfolio: Dict[str, Any],
     sector_lookup: Optional[Dict[str, str]] = None,
+    strategy_cfg: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     sec_map = sector_lookup or {}
+    strat_cfg = (
+        strategy_cfg
+        if isinstance(strategy_cfg, dict)
+        else (_load_dashboard_config().get("strategy") or {})
+    )
     for acc_key, unit, short_unit in (("a_share", "CNY", "元"), ("okx", "USDT", "U")):
         acc = portfolio.get(acc_key) or {}
         acc_snap = _calc_account_snapshot(acc)
@@ -682,9 +802,18 @@ def _collect_open_positions(
         for sym, pos in (acc.get("positions") or {}).items():
             mkt = str(pos.get("market") or ("a_share" if acc_key == "a_share" else "okx_crypto"))
             name = re.sub(r"\s+", "", str(pos.get("name") or sym)).replace("|", "/")
+            side = str(pos.get("side") or "long")
             entry_p = _safe_float(pos.get("entry_price"))
             last_p = _safe_float(pos.get("last_price"), entry_p)
             stop_p = _safe_float(pos.get("trail_stop"), _safe_float(pos.get("init_stop")))
+            init_stop = _safe_float(pos.get("init_stop"), stop_p)
+            raw_init_risk = _safe_float(pos.get("init_risk"), -1.0)
+            init_risk = raw_init_risk if raw_init_risk > 0 else abs(entry_p - init_stop)
+            raw_extreme = _safe_float(pos.get("extreme_price"), 0.0)
+            extreme_p = raw_extreme if raw_extreme > 0 else last_p
+            last_atr = max(_safe_float(pos.get("last_atr"), 0.0), 0.0)
+            stop_ts_f = _safe_float(pos.get("stop_updated_ts"), 0.0)
+            stop_updated_ts = int(stop_ts_f) if stop_ts_f > 0 else None
             margin = _safe_float(pos.get("margin_used"))
             notional = _safe_float(pos.get("notional"))
             unrl = _safe_float(pos.get("unrealized_pnl"))
@@ -713,6 +842,20 @@ def _collect_open_positions(
                 rotation_type = ""
                 rotation_badge = ""
                 rotation_rule = ""
+            order_guide = _build_order_guide(
+                market=mkt,
+                symbol=sym,
+                side=side,
+                is_rotation=is_rotation,
+                entry_p=entry_p,
+                last_p=last_p,
+                extreme_p=extreme_p,
+                stop_p=stop_p,
+                init_stop=init_stop,
+                init_risk=init_risk,
+                last_atr=last_atr,
+                strategy_cfg=strat_cfg,
+            )
             items.append(
                 {
                     "account": acc_key,
@@ -721,7 +864,7 @@ def _collect_open_positions(
                     "symbol": sym,
                     "name": name,
                     "sector": sector,
-                    "side": str(pos.get("side") or "long"),
+                    "side": side,
                     "entry_tag": entry_tag,
                     "source_tag": source_tag,
                     "is_rotation": is_rotation,
@@ -732,8 +875,13 @@ def _collect_open_positions(
                     "entry_time": str(pos.get("entry_time") or "")[:16].replace("T", " "),
                     "entry_price": entry_p,
                     "last_price": last_p,
+                    "extreme_price": extreme_p,
                     "trail_stop": stop_p,
-                    "init_stop": _safe_float(pos.get("init_stop"), stop_p),
+                    "init_stop": init_stop,
+                    "init_risk": round(init_risk, 8),
+                    "last_atr": round(last_atr, 8),
+                    "stop_updated_ts": stop_updated_ts,
+                    "order_guide": order_guide,
                     "be_moved": bool(pos.get("be_moved", False)),
                     "partial_tp_done": bool(pos.get("partial_tp_done", False)),
                     "step_lock_level": int(_safe_float(pos.get("step_lock_level"), 0)),
@@ -1870,7 +2018,11 @@ def build_dashboard_payload(
         item["strategy_bucket"] = classify_strategy_bucket(t)
         clean_trades.append(item)
 
-    positions = _collect_open_positions(portfolio, sector_lookup=sector_lookup)
+    positions = _collect_open_positions(
+        portfolio,
+        sector_lookup=sector_lookup,
+        strategy_cfg=(cfg.get("strategy") or {}),
+    )
     updated_dt = _parse_dt(portfolio.get("updated_at")) or _now_bj()
     us_rot_last_rebal = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
     a_rot_etf_last_rebal = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
