@@ -1126,9 +1126,17 @@
       color: var(--muted);
     }
 
+    .og-step-ref-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+
     @media (max-width: 680px) {
       .og-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .og-param-grid { grid-template-columns: 1fr; }
+      .og-step-ref-grid { grid-template-columns: 1fr; }
     }
 
     /* Mobile Portrait Responsive Refinements */
@@ -2252,6 +2260,12 @@
       document.getElementById('og-meta').textContent =
         `建仓 ${pos.entry_time || '—'} ｜ ${pos.entry_tag || '—'} ｜ 仓位 ${fmtNum(pos.margin_used, 0)} ${pos.short_unit || 'U'} (${Number(pos.weight_pct || 0).toFixed(1)}%)${stopTsTxt}`;
 
+      const isRotation = og.mode === 'rotation';
+      const isAShare = pos.market === 'a_share' || pos.account === 'a_share';
+      const partialR = Number(og.partial_r || 1.2);
+      const closeActionCn = isLong ? '卖出平多' : '买入平空';
+      const closeDirHint = isLong ? '多单→卖出平多' : '空单→买入平空';
+
       // Block 1: 当前状态
       const atrBoxVal = lastAtr > 0
         ? `<span>${fmtPrice(lastAtr)}</span>${copyBtnHtml(fmtCopyPrice(lastAtr))}`
@@ -2259,23 +2273,33 @@
       const atrBoxSub = lastAtr > 0
         ? `${og.trail_atr_mult || 3}×=${fmtPrice(og.trail_atr_3)} · ${og.trail_atr_mult_tight || 2.5}×=${fmtPrice(og.trail_atr_25)}`
         : '待下轮巡检写入最新 ATR';
-      const statusHtml = `
-        <div class="og-section">
-          <div class="og-section-head">
-            <div class="og-section-title"><span class="og-step-num">1</span>当前状态</div>
-            <span class="pill ${pos.be_moved ? 'lock' : 'neutral'} sm">${pos.be_moved ? '🔒 已脱离成本锁盈' : '初始风控阶段'}</span>
-          </div>
-          <div class="og-status-grid">
+      const statusPillHtml = isRotation
+        ? '<span class="pill rot sm">🔄 低频轮动持有</span>'
+        : `<span class="pill ${pos.be_moved ? 'lock' : 'neutral'} sm">${pos.be_moved ? '🔒 已脱离成本锁盈' : '初始风控阶段'}</span>`;
+      const statusExtraBoxesHtml = isRotation
+        ? `
             <div class="og-stat-box">
-              <div class="k-label">入场价 → 现价</div>
-              <div class="k-val"><span>${fmtPrice(entryP)} → ${fmtPrice(lastP)}</span></div>
-              <div class="k-sub">${sideCn} · ${esc(levTxt)} · 名义 ${fmtNum(pos.notional, 0)} ${esc(pos.short_unit || '')}</div>
+              <div class="k-label">当前浮盈（价格%）</div>
+              <div class="k-val ${clsSign(curPct)}">${fmtSigned(curPct, 2, '%')}</div>
+              <div class="k-sub">账面 ${fmtSigned(pos.unrealized_pnl, 2)} ${esc(pos.short_unit || '')} (${fmtSigned(pos.return_on_margin_pct, 2, '%')})</div>
             </div>
             <div class="og-stat-box">
-              <div class="k-label">持仓极值价（${isLong ? '最高' : '最低'}）</div>
-              <div class="k-val"><span>${fmtPrice(extremeP)}</span>${copyBtnHtml(fmtCopyPrice(extremeP))}</div>
-              <div class="k-sub">用于计算最大浮盈与移动止盈线</div>
+              <div class="k-label">历史最大浮盈（ext）</div>
+              <div class="k-val ${clsSign(extPct)}">${fmtSigned(extPct, 2, '%')}</div>
+              <div class="k-sub">轮动仓位不按 R 倍数机械锁盈</div>
             </div>
+            <div class="og-stat-box">
+              <div class="k-label">退出机制</div>
+              <div class="k-val" style="font-size:13px"><span>${esc(pos.rotation_rule || '定期调仓 + EMA60门控')}</span></div>
+              <div class="k-sub">不执行盘中机械止损 / 无移动止盈</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">交易规则与约束</div>
+              <div class="k-val" style="font-size:13px"><span>${isAShare ? 'A股现货 · 严格 T+1' : 'OKX 永续 · 1x 纯多头'}</span></div>
+              <div class="k-sub">${isAShare ? '买入当日不可卖出，退出顺延次交易日' : '无杠杆轮动，避免周末薄盘插针扫损'}</div>
+            </div>
+          `
+        : `
             <div class="og-stat-box">
               <div class="k-label">当前浮盈（价格% / R倍数）</div>
               <div class="k-val ${clsSign(curPct)}">${fmtSigned(curPct, 2, '%')} / ${fmtSigned(curR, 2)}R</div>
@@ -2296,62 +2320,115 @@
               <div class="k-val">${atrBoxVal}</div>
               <div class="k-sub">${esc(atrBoxSub)}</div>
             </div>
+          `;
+      const statusHtml = `
+        <div class="og-section">
+          <div class="og-section-head">
+            <div class="og-section-title"><span class="og-step-num">1</span>当前状态</div>
+            ${statusPillHtml}
+          </div>
+          <div class="og-status-grid">
+            <div class="og-stat-box">
+              <div class="k-label">入场价 → 现价</div>
+              <div class="k-val"><span>${fmtPrice(entryP)} → ${fmtPrice(lastP)}</span></div>
+              <div class="k-sub">${sideCn} · ${esc(levTxt)} · 名义 ${fmtNum(pos.notional, 0)} ${esc(pos.short_unit || '')}</div>
+            </div>
+            <div class="og-stat-box">
+              <div class="k-label">持仓极值价（${isLong ? '最高' : '最低'}）</div>
+              <div class="k-val"><span>${fmtPrice(extremeP)}</span>${copyBtnHtml(fmtCopyPrice(extremeP))}</div>
+              <div class="k-sub">${isRotation ? '持仓期间极值参考价' : '用于计算最大浮盈与移动止盈线'}</div>
+            </div>
+            ${statusExtraBoxesHtml}
           </div>
         </div>
       `;
 
-      // Block 2: OKX 实盘挂单操作步骤
+      // Block 2: 分市场实盘操作步骤 / 轮动退出说明
       const hardStopStr = fmtCopyPrice(og.hard_stop);
+      const cryptoSafetyBannerHtml = `
+        <div class="og-warn-banner" style="margin-top:0">
+          <span>🛡️ 币圈实盘挂单防呆必检：<strong>逐仓模式</strong> ｜ 平仓方向选 <strong>${closeDirHint}</strong>（${closeActionCn}）｜ 必须勾选 <strong>只减仓（Reduce-Only）</strong>；第 1 单与第 2 单两张保护单同时存在时，任一触发后需及时撤销另一单。</span>
+        </div>
+      `;
+      const cryptoOrderGuardNote = `逐仓模式 · 方向选「${closeActionCn}」（${closeDirHint}）· 必须勾选「只减仓（Reduce-Only）」`;
+
+      let stepsSectionTitle = 'OKX 实盘挂单操作步骤';
+      if (isAShare) {
+        stepsSectionTitle = isRotation ? 'A 股现货轮动管理与退出说明' : 'A 股现货实盘风控参考';
+      } else if (isRotation) {
+        stepsSectionTitle = 'OKX 美股永续轮动管理与退出说明';
+      }
+
       let stepsContentHtml = '';
       if (og.mode === 'crypto_alt') {
         const trigPct = Number(og.alt_trigger_pct ?? 15);
         const lockPct = Number(og.alt_lock_pct ?? 10);
         const trigPxStr = fmtCopyPrice(og.alt_trigger_price);
-        const capPxStr = og.alt_current_cap ? fmtCopyPrice(og.alt_current_cap) : '';
-        const actBanner = og.alt_activated && og.alt_current_cap
+        const protectPx = og.alt_current_cap || og.hard_stop;
+        const protectPxStr = fmtCopyPrice(protectPx);
+        const actBanner = og.alt_activated
           ? `
             <div class="og-highlight-banner">
               <span>✅ 已激活山寨峰顶锁盈（历史最大浮盈 +${fmtNum(extPct, 2)}% ≥ ${trigPct}%），当前追踪保护线：</span>
-              <span class="og-inline-val"><strong>${fmtPrice(og.alt_current_cap)}</strong>${copyBtnHtml(capPxStr)}</span>
+              <span class="og-inline-val"><strong>${fmtPrice(protectPx)}</strong>${copyBtnHtml(protectPxStr)}</span>
+            </div>
+            <div class="og-warn-banner">
+              <span>⚠️ OKX 原生移动单不回看激活前历史高点，补挂请直接将当前保护线设为普通止损单（${closeActionCn} · 只减仓 Reduce-Only）：</span>
+              <span class="og-inline-val"><strong>${fmtPrice(protectPx)}</strong>${copyBtnHtml(protectPxStr)}</span>
             </div>
           `
-          : `<div class="og-sub-note">当前历史最大浮盈 ${fmtSigned(extPct, 2, '%')}，未达 ${trigPct}% 激活线；提前挂好第 2 单即可自动等待激活。</div>`;
+          : `<div class="og-sub-note">当前历史最大浮盈 ${fmtSigned(extPct, 2, '%')}，未达 ${trigPct}% 激活线；提前挂好第 2 单即可自动等待激活。两张保护单同时存在时，任一触发后需及时撤销另一单。</div>`;
         stepsContentHtml = `
           <div class="og-order-list">
+            ${cryptoSafetyBannerHtml}
             <div class="og-order-card">
               <div class="og-order-head">
-                <span>第 1 单 · 普通止损单（100% 仓位）</span>
+                <span>第 1 单 · 普通止损单（逐仓 · ${closeActionCn} · 100% 仓位）</span>
                 <span class="pill ${pos.be_moved ? 'lock' : 'down'} sm">${pos.be_moved ? '兜底防暴跌 / 已锁盈' : '兜底防暴跌 / 锁盈'}</span>
               </div>
               <div class="og-param-grid">
                 <div class="og-param-item">
                   <div class="og-param-label">触发价格（止损价）</div>
                   <div class="og-val-row"><span>${fmtPrice(og.hard_stop)}</span>${copyBtnHtml(hardStopStr)}</div>
-                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平</div>
+                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平；${cryptoOrderGuardNote}</div>
                 </div>
                 <div class="og-param-item">
-                  <div class="og-param-label">风控说明</div>
+                  <div class="og-param-label">风控演进与阶梯同步</div>
                   <div class="og-val-row" style="font-size:13px;font-weight:600"><span>${pos.be_moved ? '当前已上移锁盈止损' : '初始硬止损兜底'}</span></div>
-                  <div class="og-param-note">初始止损 ${fmtPrice(og.init_stop)} → 当前生效 ${fmtPrice(og.hard_stop)}</div>
+                  <div class="og-param-note">初始止损 ${fmtPrice(og.init_stop)} → 当前生效 ${fmtPrice(og.hard_stop)}（触及下方 R 阶梯或峰顶锁盈后同步上移）</div>
+                </div>
+              </div>
+              <div class="og-step-ref-grid">
+                <div class="og-param-item">
+                  <div class="og-param-label">${partialR}R 保本（触发 → 锁盈）</div>
+                  <div class="og-val-row" style="font-size:12.5px"><span>${fmtPrice(og.r12_trigger)} → ${fmtPrice(og.r12_lock)}</span>${copyBtnHtml(fmtCopyPrice(og.r12_lock), '复制锁位')}</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">2R 锁 1R（触发 → 锁盈）</div>
+                  <div class="og-val-row" style="font-size:12.5px"><span>${fmtPrice(og.r20_trigger)} → ${fmtPrice(og.r20_lock)}</span>${copyBtnHtml(fmtCopyPrice(og.r20_lock), '复制锁位')}</div>
+                </div>
+                <div class="og-param-item">
+                  <div class="og-param-label">3R 锁 2R（触发 → 锁盈）</div>
+                  <div class="og-val-row" style="font-size:12.5px"><span>${fmtPrice(og.r30_trigger)} → ${fmtPrice(og.r30_lock)}</span>${copyBtnHtml(fmtCopyPrice(og.r30_lock), '复制锁位')}</div>
                 </div>
               </div>
             </div>
 
             <div class="og-order-card">
               <div class="og-order-head">
-                <span>第 2 单 · 移动止盈止损（选【比例】，100% 仓位）</span>
+                <span>第 2 单 · 移动止盈止损（逐仓 · ${closeActionCn} · 选【比例】· 100% 仓位）</span>
                 <span class="pill half sm">山寨币专用 · 比例回调</span>
               </div>
               <div class="og-param-grid">
                 <div class="og-param-item">
                   <div class="og-param-label">激活价格（${isLong ? '+' : '-'}${trigPct}% 激活）</div>
                   <div class="og-val-row"><span>${fmtPrice(og.alt_trigger_price)}</span>${copyBtnHtml(trigPxStr)}</div>
-                  <div class="og-param-note">价格触达后开始跟踪极值并动态移动止盈</div>
+                  <div class="og-param-note">价格触达后开始跟踪极值并动态移动止盈；${cryptoOrderGuardNote}</div>
                 </div>
                 <div class="og-param-item">
                   <div class="og-param-label">回调幅度（比例）</div>
                   <div class="og-val-row"><span>${lockPct}%</span>${copyBtnHtml(String(lockPct))}</div>
-                  <div class="og-param-note">OKX 移动止盈选择「比例」模式填入 ${lockPct}</div>
+                  <div class="og-param-note">OKX 移动止盈选择「比例」模式填入 ${lockPct}；两张保护单同时存在时，任一触发后需及时撤销另一单</div>
                 </div>
               </div>
               ${actBanner}
@@ -2372,7 +2449,7 @@
               <div class="og-val-row"><span>${fmtPrice(activeGap)}</span>${copyBtnHtml(activeGapStr)}</div>
               <div class="og-param-note">${isTight
                 ? `常规 ${multBase}×ATR 为 ${fmtPrice(og.trail_atr_3)}`
-                : `达到 3.0R 后收紧为 ${multTight}×ATR = ${fmtPrice(og.trail_atr_25)}`}</div>
+                : `达到 3.0R 后收紧为 ${multTight}×ATR = ${fmtPrice(og.trail_atr_25)}`}；两张保护单任一触发后需及时撤销另一单</div>
             </div>
           `
           : `
@@ -2402,35 +2479,36 @@
         }
         stepsContentHtml = `
           <div class="og-order-list">
+            ${cryptoSafetyBannerHtml}
             <div class="og-order-card">
               <div class="og-order-head">
-                <span>第 1 单 · 普通止损单（100% 仓位）</span>
+                <span>第 1 单 · 普通止损单（逐仓 · ${closeActionCn} · 100% 仓位）</span>
                 <span class="pill ${pos.be_moved ? 'lock' : 'down'} sm">${pos.be_moved ? '兜底防暴跌 / 已锁盈' : '兜底防暴跌 / 锁盈'}</span>
               </div>
               <div class="og-param-grid">
                 <div class="og-param-item">
                   <div class="og-param-label">触发价格（止损价）</div>
                   <div class="og-val-row"><span>${fmtPrice(og.hard_stop)}</span>${copyBtnHtml(hardStopStr)}</div>
-                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平</div>
+                  <div class="og-param-note">委托类型选「市价」，数量 100% 全平；${cryptoOrderGuardNote}</div>
                 </div>
                 <div class="og-param-item">
                   <div class="og-param-label">止损演进</div>
                   <div class="og-val-row" style="font-size:13px;font-weight:600"><span>${fmtPrice(og.init_stop)} → ${fmtPrice(og.hard_stop)}</span></div>
-                  <div class="og-param-note">突破 1.2R/2R/3R 阶梯后同步抬高第 1 单止损价</div>
+                  <div class="og-param-note">突破 ${partialR}R/2R/3R 阶梯后同步抬高第 1 单止损价</div>
                 </div>
               </div>
             </div>
 
             <div class="og-order-card">
               <div class="og-order-head">
-                <span>第 2 单 · 移动止盈止损（选【价距】，100% 仓位）</span>
+                <span>第 2 单 · 移动止盈止损（逐仓 · ${closeActionCn} · 选【价距】· 100% 仓位）</span>
                 <span class="pill lock sm">主流币专用 · ATR 价距</span>
               </div>
               <div class="og-param-grid">
                 <div class="og-param-item">
-                  <div class="og-param-label">激活价格（${og.partial_r || 1.2}R 激活）</div>
+                  <div class="og-param-label">激活价格（${partialR}R 激活）</div>
                   <div class="og-val-row"><span>${fmtPrice(og.r12_trigger)}</span>${copyBtnHtml(r12Str)}</div>
-                  <div class="og-param-note">价格触达 1.2R 后开启吊灯移动追踪</div>
+                  <div class="og-param-note">价格触达 ${partialR}R 后开启吊灯移动追踪；${cryptoOrderGuardNote}</div>
                 </div>
                 ${gapBoxHtml}
               </div>
@@ -2438,12 +2516,18 @@
             </div>
           </div>
         `;
-      } else if (og.mode === 'rotation') {
+      } else if (isRotation) {
         const ruleTxt = pos.rotation_rule || '双周/月度动量轮动';
+        const rotDetailNote = isAShare
+          ? 'A 股现货严格 T+1（买入当日不可卖出，触发调仓或 510300 跌破 EMA60 防守退出时自动顺延至次交易日执行），无需挂盘中机械止损单。'
+          : '请勿挂盘中机械止损单或移动止盈单，避免美股永续周末/盘外薄盘插针扫损；仅在美股常规盘按双周调仓或 SPY 连续 2 日跌破 EMA60 提前防守信号执行平仓。';
         const pendTxt = pos.pending_rot_exit ? `<div class="og-warn-banner" style="margin-top:10px"><span>⏳ 待 T+1 平仓原因：${esc(pos.pending_rot_exit)}</span></div>` : '';
         stepsContentHtml = `
           <div class="og-info-banner">
-            <strong>低频轮动策略，无需挂盘中移动止盈；仅按双周/月度调仓及大盘门控警报执行。</strong>
+            <strong>策略主循环不对美股/A股轮动仓执行盘中 -15% 机械止损，仅靠定期调仓 + 大盘 EMA60 门控退出（美股含 SPY 连续 2 日跌破 EMA60 提前防守；A 股现货严格 T+1）。</strong>
+            <div style="margin-top:6px;font-size:12px;color:var(--ink-soft)">
+              ${esc(rotDetailNote)}
+            </div>
             <div style="margin-top:6px;font-size:12px;color:var(--ink-soft)">
               当前退出机制：<code>${esc(ruleTxt)}</code>${pos.sector ? ` ｜ 行业标签：<code>${esc(pos.sector)}</code>` : ''}
             </div>
@@ -2466,7 +2550,7 @@
                   <div class="og-param-note">初始硬止损 ${fmtPrice(og.init_stop)}</div>
                 </div>
                 <div class="og-param-item">
-                  <div class="og-param-label">1.2R 保本激活价</div>
+                  <div class="og-param-label">${partialR}R 保本激活价</div>
                   <div class="og-val-row"><span>${fmtPrice(og.r12_trigger)}</span>${copyBtnHtml(r12Str)}</div>
                   <div class="og-param-note">${lastAtr > 0 ? `3×ATR 价距 ${fmtPrice(og.trail_atr_3)}` : '暂缺 ATR 待下轮巡检更新'}</div>
                 </div>
@@ -2479,72 +2563,73 @@
       const stepsHtml = `
         <div class="og-section">
           <div class="og-section-head">
-            <div class="og-section-title"><span class="og-step-num">2</span>OKX 实盘挂单操作步骤</div>
+            <div class="og-section-title"><span class="og-step-num">2</span>${esc(stepsSectionTitle)}</div>
             <span class="pill ${modeMeta.cls} sm">${esc(modeMeta.label)}</span>
           </div>
           ${stepsContentHtml}
         </div>
       `;
 
-      // Block 3: R 倍数阶梯参考表
-      const partialR = Number(og.partial_r || 1.2);
-      const r12Reached = extR >= partialR || Boolean(pos.be_moved);
-      const r20Reached = extR >= 2.0 || Number(pos.step_lock_level || 0) >= 2;
-      const r30Reached = extR >= 3.0 || Number(pos.step_lock_level || 0) >= 3;
-      const ladderRows = [
-        {
-          label: `${partialR}R 保本`,
-          desc: '脱离成本 + 手续费缓冲',
-          trig: og.r12_trigger,
-          lock: og.r12_lock,
-          reached: r12Reached,
-        },
-        {
-          label: '2.0R 锁 1R',
-          desc: '阶梯上移锁定 1R 利润',
-          trig: og.r20_trigger,
-          lock: og.r20_lock,
-          reached: r20Reached,
-        },
-        {
-          label: '3.0R 锁 2R',
-          desc: '锁 2R + 吊灯收紧至 2.5×ATR',
-          trig: og.r30_trigger,
-          lock: og.r30_lock,
-          reached: r30Reached,
-        },
-      ];
-      const ladderHtml = `
-        <div class="og-section">
-          <div class="og-section-head">
-            <div class="og-section-title"><span class="og-step-num">3</span>R 倍数阶梯参考表</div>
-            <span class="pill neutral sm">1R = ${fmtPrice(initRisk)}</span>
-          </div>
-          <div class="table-wrap">
-            <table class="og-ladder-table">
-              <thead>
-                <tr>
-                  <th>阶梯档位</th>
-                  <th class="num">触发价格</th>
-                  <th class="num">对应锁盈止损价</th>
-                  <th class="num">达成状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${ladderRows.map(row => `
+      // Block 3: R 倍数阶梯参考表（仅趋势策略显示；轮动仓位不按 R 倍数机械止损，避免误导）
+      let ladderHtml = '';
+      if (!isRotation) {
+        const r12Reached = extR >= partialR || Boolean(pos.be_moved);
+        const r20Reached = extR >= 2.0 || Number(pos.step_lock_level || 0) >= 2;
+        const r30Reached = extR >= 3.0 || Number(pos.step_lock_level || 0) >= 3;
+        const ladderRows = [
+          {
+            label: `${partialR}R 保本`,
+            desc: '脱离成本 + 手续费缓冲',
+            trig: og.r12_trigger,
+            lock: og.r12_lock,
+            reached: r12Reached,
+          },
+          {
+            label: '2.0R 锁 1R',
+            desc: '阶梯上移锁定 1R 利润',
+            trig: og.r20_trigger,
+            lock: og.r20_lock,
+            reached: r20Reached,
+          },
+          {
+            label: '3.0R 锁 2R',
+            desc: '锁 2R + 吊灯收紧至 2.5×ATR',
+            trig: og.r30_trigger,
+            lock: og.r30_lock,
+            reached: r30Reached,
+          },
+        ];
+        ladderHtml = `
+          <div class="og-section">
+            <div class="og-section-head">
+              <div class="og-section-title"><span class="og-step-num">3</span>R 倍数阶梯参考表</div>
+              <span class="pill neutral sm">1R = ${fmtPrice(initRisk)}</span>
+            </div>
+            <div class="table-wrap">
+              <table class="og-ladder-table">
+                <thead>
                   <tr>
-                    <td><strong>${esc(row.label)}</strong><span class="exc-sub">${esc(row.desc)}</span></td>
-                    <td class="num"><span class="og-inline-val">${fmtPrice(row.trig)}${copyBtnHtml(fmtCopyPrice(row.trig))}</span></td>
-                    <td class="num"><span class="og-inline-val">${fmtPrice(row.lock)}${copyBtnHtml(fmtCopyPrice(row.lock))}</span></td>
-                    <td class="num"><span class="pill ${row.reached ? 'up' : 'neutral'} sm">${row.reached ? '✓ 已达成' : '未达成'}</span></td>
+                    <th>阶梯档位</th>
+                    <th class="num">触发价格</th>
+                    <th class="num">对应锁盈止损价</th>
+                    <th class="num">达成状态</th>
                   </tr>
-                `).join('')}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  ${ladderRows.map(row => `
+                    <tr>
+                      <td><strong>${esc(row.label)}</strong><span class="exc-sub">${esc(row.desc)}</span></td>
+                      <td class="num"><span class="og-inline-val">${fmtPrice(row.trig)}${copyBtnHtml(fmtCopyPrice(row.trig))}</span></td>
+                      <td class="num"><span class="og-inline-val">${fmtPrice(row.lock)}${copyBtnHtml(fmtCopyPrice(row.lock))}</span></td>
+                      <td class="num"><span class="pill ${row.reached ? 'up' : 'neutral'} sm">${row.reached ? '✓ 已达成' : '未达成'}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
           </div>
-          ${og.mode === 'rotation' ? '<div class="og-sub-note">注：轮动策略仅作波动参考，不按盘中 R 倍数机械止盈止损。</div>' : ''}
-        </div>
-      `;
+        `;
+      }
 
       document.getElementById('og-body').innerHTML = statusHtml + stepsHtml + ladderHtml;
       modal.classList.add('open');
