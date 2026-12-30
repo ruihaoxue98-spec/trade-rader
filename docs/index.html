@@ -1168,6 +1168,270 @@
       .modal-chart-stage, .modal-chart-stage svg { min-height: 240px; height: 240px; }
       .og-section { padding: 11px 12px; }
     }
+
+    /* A-Share Hot Radar (15k Sandbox Read-Only Module) */
+    details.hot-radar-card {
+      padding: 0;
+      overflow: hidden;
+    }
+    summary.hr-summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      user-select: none;
+      transition: background 0.15s ease;
+    }
+    summary.hr-summary::-webkit-details-marker { display: none; }
+    summary.hr-summary:hover { background: var(--surface-alt); }
+    .hr-title-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .hr-title-wrap h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .hr-summary-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .hr-toggle-hint {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    details.hot-radar-card[open] .hr-toggle-hint::after { content: '收起 ▴'; }
+    details.hot-radar-card:not([open]) .hr-toggle-hint::after { content: '展开 ▾'; }
+    .hr-body {
+      padding: 0 20px 20px;
+      border-top: 1px solid var(--border);
+    }
+    .hr-risk-banner {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: linear-gradient(90deg, rgba(220, 38, 38, 0.13), rgba(217, 119, 6, 0.13));
+      border: 1px solid rgba(220, 38, 38, 0.38);
+      color: var(--down);
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.5;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hr-sentiment-row {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .hr-metric-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+    }
+    .hr-metric-box .hk {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .hr-metric-box .hv {
+      margin-top: 3px;
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    .hr-metric-box .hs {
+      margin-top: 2px;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    .hr-ai-summary {
+      margin-top: 14px;
+      padding: 11px 14px;
+      border-radius: 9px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      font-size: 13px;
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    .hr-ai-summary-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    .hr-themes-grid {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .hr-theme-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .hr-theme-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .hr-theme-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .hr-theme-tags {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .hr-catalyst {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      line-height: 1.55;
+    }
+    .hr-leaders-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .hr-leader-row {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 9px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .hr-leader-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .hr-leader-code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .hr-leader-badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .hr-risk-note {
+      margin-top: auto;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .hr-concepts-strip {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+    .hr-concept-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      color: var(--ink-soft);
+    }
+    details.hr-news-details {
+      margin-top: 14px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 13px;
+    }
+    details.hr-news-details summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-soft);
+      user-select: none;
+    }
+    .hr-news-list {
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .hr-news-item {
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--ink-soft);
+      line-height: 1.5;
+    }
+    .hr-news-item:first-child {
+      padding-top: 0;
+      border-top: none;
+    }
+    .hr-news-time {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-right: 6px;
+    }
+    @media (max-width: 900px) {
+      .hr-sentiment-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hr-themes-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 768px) {
+      summary.hr-summary { padding: 13px 14px; }
+      .hr-body { padding: 0 14px 14px; }
+      .hr-title-wrap h2 { font-size: 15px; }
+    }
   </style>
 </head>
 <body>
@@ -1240,6 +1504,29 @@
       <div class="scroll-hint">← 左右滑动查看完整列 →</div>
       <div class="table-wrap" id="positions-wrap"></div>
     </section>
+
+    <details class="card section-card hot-radar-card" id="hot-radar-section" open>
+      <summary class="hr-summary">
+        <div class="hr-title-wrap">
+          <h2>大 A 热点雷达（仅限 1.5 万手瘾沙盒）</h2>
+          <span class="pill down sm">仅只读观察</span>
+          <span class="pill neutral sm" id="hot-radar-mood-pill">待加载</span>
+          <span class="pill neutral sm" id="hot-radar-mode-pill">独立沙盒</span>
+        </div>
+        <div class="hr-summary-right">
+          <span class="mono" id="hot-radar-updated" style="font-size:11.5px;color:var(--muted)">正在加载热点数据...</span>
+          <span class="hr-toggle-hint"></span>
+        </div>
+      </summary>
+      <div class="hr-body">
+        <div class="hr-risk-banner" role="alert">
+          <span>⚠️ 仅限 ≤1.5 万手瘾沙盒仓｜严守 -6%~7% 硬止损 &amp; 2~3 日时间止损｜与主力 30 万系统完全隔离</span>
+        </div>
+        <div id="hot-radar-content">
+          <div class="empty-state">正在加载大 A 热点雷达数据...</div>
+        </div>
+      </div>
+    </details>
 
     <section class="card section-card" id="stats-section">
       <div class="section-head">
@@ -3309,7 +3596,216 @@
       document.getElementById('btn-refresh').addEventListener('click', () => {
         STATE.tracks = null;
         loadDashboard();
+        loadHotRadar();
       });
+    }
+
+    function hrMoodPillClass(label) {
+      const s = String(label || '');
+      if (s.includes('高潮')) return 'down';
+      if (s.includes('活跃')) return 'up';
+      if (s.includes('回暖')) return 'half';
+      return 'neutral';
+    }
+
+    function hrStylePillClass(style) {
+      const s = String(style || '');
+      if (s.includes('情绪') || s.includes('连板')) return 'down';
+      if (s.includes('产业') || s.includes('趋势')) return 'rot';
+      return 'half';
+    }
+
+    function hrSustainPillClass(sustain) {
+      const s = String(sustain || '');
+      if (s.includes('产业') || s.includes('政策')) return 'up';
+      if (s.includes('一日游')) return 'down';
+      return 'rot-sat';
+    }
+
+    function hrTradabilityPillClass(trad) {
+      const s = String(trad || '');
+      if (s.includes('一字') || s.includes('难买')) return 'down';
+      if (s.includes('弹性') || s.includes('未封')) return 'rot';
+      return 'up';
+    }
+
+    function renderHotRadarEmpty(message) {
+      const contentEl = document.getElementById('hot-radar-content');
+      const moodEl = document.getElementById('hot-radar-mood-pill');
+      const modeEl = document.getElementById('hot-radar-mode-pill');
+      const updatedEl = document.getElementById('hot-radar-updated');
+      if (moodEl) {
+        moodEl.className = 'pill neutral sm';
+        moodEl.textContent = '待生成';
+      }
+      if (modeEl) {
+        modeEl.className = 'pill neutral sm';
+        modeEl.textContent = '独立沙盒';
+      }
+      if (updatedEl) {
+        updatedEl.textContent = '尚未检测到 hot_radar.json';
+      }
+      if (contentEl) {
+        contentEl.innerHTML = `<div class="empty-state">${esc(message || '热点雷达尚未生成数据，请先在 Actions 中手动触发一次')}</div>`;
+      }
+    }
+
+    function renderHotRadar(hr) {
+      const contentEl = document.getElementById('hot-radar-content');
+      const moodEl = document.getElementById('hot-radar-mood-pill');
+      const modeEl = document.getElementById('hot-radar-mode-pill');
+      const updatedEl = document.getElementById('hot-radar-updated');
+      if (!contentEl) return;
+
+      const sent = hr.sentiment || {};
+      const moodLabel = sent.mood_label || '冰点防守';
+      const aiEnabled = Boolean(hr.ai_enabled);
+      const slotLabel = hr.slot_label ? ` · ${hr.slot_label}` : '';
+      const marketDate = hr.market_date || '—';
+      const updatedAt = hr.updated_at || '—';
+
+      if (moodEl) {
+        moodEl.className = `pill ${hrMoodPillClass(moodLabel)} sm`;
+        moodEl.textContent = moodLabel;
+      }
+      if (modeEl) {
+        modeEl.className = `pill ${aiEnabled ? 'lock' : 'half'} sm`;
+        modeEl.textContent = aiEnabled ? 'DeepSeek AI' : '规则降级';
+      }
+      if (updatedEl) {
+        updatedEl.textContent = `更新 ${updatedAt}${slotLabel} ｜ 数据日 ${marketDate}`;
+      }
+
+      const sealRate = Number(sent.seal_rate_pct || 0);
+      const sealCls = sealRate >= 70 ? 'num-up' : (sealRate > 0 && sealRate < 55 ? 'num-down' : '');
+
+      const sentimentHtml = `
+        <div class="hr-sentiment-row">
+          <div class="hr-metric-box">
+            <div class="hk">当日涨停数</div>
+            <div class="hv num-up">${Number(sent.zt_count || 0)} 家</div>
+            <div class="hs">数据日 ${esc(marketDate)}</div>
+          </div>
+          <div class="hr-metric-box">
+            <div class="hk">当日炸板数</div>
+            <div class="hv ${Number(sent.zb_count || 0) >= 25 ? 'num-down' : ''}">${Number(sent.zb_count || 0)} 家</div>
+            <div class="hs">炸板分歧压力</div>
+          </div>
+          <div class="hr-metric-box">
+            <div class="hk">封板率</div>
+            <div class="hv ${sealCls}">${fmtNum(sealRate, 1)}%</div>
+            <div class="hs">zt / (zt + zb)</div>
+          </div>
+          <div class="hr-metric-box">
+            <div class="hk">最高连板高度</div>
+            <div class="hv">${Number(sent.max_lbc || 0)} 板</div>
+            <div class="hs">情绪定调：${esc(moodLabel)}</div>
+          </div>
+          <div class="hr-metric-box">
+            <div class="hk">更新时间 / 时段</div>
+            <div class="hv" style="font-size:13px">${esc(shortTimeLabel(updatedAt))}${esc(slotLabel)}</div>
+            <div class="hs">${esc(updatedAt)}</div>
+          </div>
+        </div>
+      `;
+
+      const summaryHtml = `
+        <div class="hr-ai-summary">
+          <div class="hr-ai-summary-head">
+            <span><strong>${aiEnabled ? 'DeepSeek AI 市场主线研判' : '市场主线汇总（规则引擎降级）'}</strong></span>
+            <span>仅作 1.5 万手瘾观察参考，不接入自动下单与模拟盘账本</span>
+          </div>
+          <div>${esc(hr.market_summary || '暂无主线总结')}</div>
+        </div>
+      `;
+
+      const themes = Array.isArray(hr.themes) ? hr.themes : [];
+      const themesHtml = themes.length
+        ? `
+          <div class="hr-themes-grid">
+            ${themes.map(t => {
+              const leaders = Array.isArray(t.leaders) ? t.leaders : [];
+              const leadersHtml = leaders.length
+                ? leaders.map(ld => `
+                    <div class="hr-leader-row">
+                      <span class="hr-leader-main">
+                        <span>${esc(ld.name || '—')}</span>
+                        <span class="hr-leader-code">${esc(ld.code || '')}</span>
+                      </span>
+                      <span class="hr-leader-badges">
+                        <span class="pill neutral sm">${esc(ld.role || '核心标的')}</span>
+                        <span class="pill ${hrTradabilityPillClass(ld.tradability)} sm">${esc(ld.tradability || '换手可观察')}</span>
+                      </span>
+                    </div>
+                  `).join('')
+                : '<div class="hr-leader-row"><span class="hr-leader-code">暂无细分核心标的</span></div>';
+              return `
+                <article class="hr-theme-card">
+                  <div class="hr-theme-head">
+                    <div class="hr-theme-name">${esc(t.name || '未命名题材')}</div>
+                    <div class="hr-theme-tags">
+                      <span class="pill ${hrStylePillClass(t.style)} sm">${esc(t.style || '消息驱动')}</span>
+                      <span class="pill ${hrSustainPillClass(t.sustainability)} sm">${esc(t.sustainability || '短期波段')}</span>
+                    </div>
+                  </div>
+                  <div class="hr-catalyst"><strong>催化逻辑：</strong>${esc(t.catalyst || '—')}</div>
+                  <div class="hr-leaders-list">${leadersHtml}</div>
+                  <div class="hr-risk-note">⚠️ <strong>风险提示：</strong>${esc(t.risk_note || '谨防追高接力，严守纪律止损。')}</div>
+                </article>
+              `;
+            }).join('')}
+          </div>
+        `
+        : '<div class="empty-state" style="padding:18px 12px">当前暂无显著共振热点题材卡片</div>';
+
+      const concepts = Array.isArray(hr.top_concepts) ? hr.top_concepts.slice(0, 8) : [];
+      const conceptsHtml = concepts.length
+        ? `
+          <div class="hr-concepts-strip">
+            <span style="color:var(--muted);font-weight:600">概念涨幅前排：</span>
+            ${concepts.map(c => `
+              <span class="hr-concept-chip">
+                <span>${esc(c.name)}</span>
+                <span class="${clsSign(c.change_pct)}">${fmtSigned(c.change_pct, 2, '%')}</span>
+              </span>
+            `).join('')}
+          </div>
+        `
+        : '';
+
+      const news = Array.isArray(hr.latest_news) ? hr.latest_news.slice(0, 10) : [];
+      const newsHtml = `
+        <details class="hr-news-details">
+          <summary>最新财经快讯 Top ${news.length || 10}（点击展开速览）</summary>
+          ${news.length
+            ? `<ul class="hr-news-list">${news.map(n => {
+                const tags = Array.isArray(n.tags) && n.tags.length
+                  ? n.tags.slice(0, 2).map(tg => `<span class="pill neutral sm" style="margin-right:4px">${esc(tg)}</span>`).join('')
+                  : '';
+                return `<li class="hr-news-item"><span class="hr-news-time">${esc(n.time || '')}</span>${tags}${esc(n.text || '')}</li>`;
+              }).join('')}</ul>`
+            : '<div class="empty-state" style="padding:12px">暂无最新财经快讯</div>'
+          }
+        </details>
+      `;
+
+      contentEl.innerHTML = sentimentHtml + summaryHtml + themesHtml + conceptsHtml + newsHtml;
+    }
+
+    async function loadHotRadar() {
+      try {
+        const resp = await fetch('./hot_radar.json?t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const payload = await resp.json();
+        if (!payload || typeof payload !== 'object' || !payload.sentiment) {
+          throw new Error('Invalid hot_radar payload');
+        }
+        renderHotRadar(payload);
+      } catch (err) {
+        renderHotRadarEmpty('热点雷达尚未生成数据，请先在 Actions 中手动触发一次');
+      }
     }
 
     async function loadDashboard() {
@@ -3338,6 +3834,7 @@
     initTheme();
     bindControls();
     loadDashboard();
+    loadHotRadar();
   </script>
 </body>
 </html>
