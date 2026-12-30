@@ -1,0 +1,65 @@
+name: A-Share Hot Radar (15k Sandbox Read-Only)
+
+on:
+  schedule:
+    # 北京时间周一至周五 09:05 盘前 / 11:35 午盘 / 14:35 尾盘
+    - cron: "5 1 * * 1-5"
+    - cron: "35 3 * * 1-5"
+    - cron: "35 6 * * 1-5"
+  workflow_dispatch:
+
+# 与 run.yml 共享同一并发组，防止与主策略任务并发 git push 冲突
+concurrency:
+  group: trade-radar-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  hot-radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run A-Share Hot Radar
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: python3 -m radar.hot_radar --output docs/hot_radar.json
+
+      - name: Commit hot radar snapshot
+        run: |
+          if [ ! -f docs/hot_radar.json ]; then
+            echo "docs/hot_radar.json not found, skipping commit."
+            exit 0
+          fi
+          git config user.name "trade-radar-bot"
+          git config user.email "trade-radar-bot@users.noreply.github.com"
+          git add docs/hot_radar.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update A-share hot radar snapshot [skip ci]"
+            pushed=0
+            for i in 1 2 3; do
+              if git pull --rebase --autostash && git push; then
+                pushed=1
+                break
+              fi
+              echo "git push retry $i failed, waiting 3s..."
+              sleep 3
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "::error::git push failed after 3 retries!"
+              exit 1
+            fi
+          fi
