@@ -50,6 +50,8 @@ DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 HTTP_TIMEOUT = 10
 DEEPSEEK_TIMEOUT = 45
 MAX_LOOKBACK_DAYS = 5
+HISTORY_MAX_DAYS = 5
+HISTORY_TOP_CONCEPTS_LIMIT = 10
 
 VALID_STYLES = {"情绪连板", "产业趋势", "消息驱动"}
 VALID_SUSTAINABILITIES = {"一日游风险", "短期波段", "产业/政策级"}
@@ -310,6 +312,37 @@ def fetch_sina_concepts(
         return [], {"ok": False, "count": 0, "error": str(exc)[:200]}
 
 
+def parse_eastmoney_qdate(
+    payload: Dict[str, Any],
+    max_date: Optional[date] = None,
+) -> str:
+    """从东财股池响应中解析真实交易日字段 data.qdate（如 20261231 -> '2026-12-31'）。
+    若缺失、格式非法或晚于 max_date（防止异常未来日期污染），返回空字符串。
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return ""
+    raw = data.get("qdate")
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    parsed_dt: Optional[date] = None
+    try:
+        if re.fullmatch(r"\d{8}", s):
+            parsed_dt = datetime.strptime(s, "%Y%m%d").date()
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            parsed_dt = datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    if parsed_dt is None:
+        return ""
+    if max_date is not None and parsed_dt > max_date:
+        return ""
+    return parsed_dt.strftime("%Y-%m-%d")
+
+
 def parse_eastmoney_zt_pool(payload: Dict[str, Any]) -> Tuple[int, List[Dict[str, Any]]]:
     """解析东财涨停股池响应，返回 (涨停总数 tc, 规范化个股列表)。"""
     data = payload.get("data") if isinstance(payload, dict) else None
@@ -464,14 +497,18 @@ def fetch_eastmoney_zt_with_lookback(
             any_http_ok = True
             tc, items = parse_eastmoney_zt_pool(payload)
             if tc > 0 or items:
+                qdate_iso = parse_eastmoney_qdate(payload, max_date=target_date)
+                resolved_date = qdate_iso or date_iso
                 return (
-                    date_iso,
+                    resolved_date,
                     tc,
                     items,
                     {
                         "ok": True,
                         "count": tc,
-                        "market_date": date_iso,
+                        "market_date": resolved_date,
+                        "request_date": date_iso,
+                        "qdate": qdate_iso,
                         "lookback_days": offset,
                         "error": "",
                     },
@@ -958,10 +995,207 @@ def atomic_write_json(output_path: Path, payload: Dict[str, Any]) -> None:
         raise
 
 
+def normalize_topic_name(name: Any) -> str:
+    """基础归一化主线/概念名：统一全角括号、去除空白并转为小写，用于跨日连榜匹配。"""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    s = s.replace("（", "(").replace("）", ")")
+    s = re.sub(r"\s+", "", s).lower()
+    return s
+
+
+def _is_valid_iso_date(val: Any) -> bool:
+    s = str(val or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return False
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_name_list(raw_items: Any, limit: Optional[int] = None) -> List[str]:
+    if not isinstance(raw_items, list):
+        return []
+    result: List[str] = []
+    seen_norm = set()
+    for item in raw_items:
+        raw_name = item.get("name") if isinstance(item, dict) else item
+        name = str(raw_name or "").strip()
+        norm = normalize_topic_name(name)
+        if not name or not norm or norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        result.append(name)
+        if limit is not None and len(result) >= limit:
+            break
+    return result
+
+
+def load_hot_radar_history(history_path: Path) -> List[Dict[str, Any]]:
+    """读取近 5 日主线历史快照；若文件不存在或损坏则优雅降级返回空列表。"""
+    try:
+        if not history_path.exists() or history_path.stat().st_size == 0:
+            return []
+        raw = json.loads(history_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+    raw_days = raw.get("days") if isinstance(raw, dict) else raw
+    if not isinstance(raw_days, list):
+        return []
+
+    by_date: Dict[str, Dict[str, Any]] = {}
+    for entry in raw_days:
+        if not isinstance(entry, dict):
+            continue
+        m_date = str(entry.get("market_date") or "").strip()
+        if not _is_valid_iso_date(m_date):
+            continue
+        by_date[m_date] = {
+            "market_date": m_date,
+            "slot_label": str(entry.get("slot_label") or "").strip(),
+            "themes": _clean_name_list(entry.get("themes")),
+            "top_concepts": _clean_name_list(entry.get("top_concepts"), limit=HISTORY_TOP_CONCEPTS_LIMIT),
+            "zt_count": max(0, _safe_int(entry.get("zt_count"), 0)),
+            "seal_rate": round(_safe_float(entry.get("seal_rate"), 0.0), 1),
+        }
+
+    return [by_date[d] for d in sorted(by_date.keys())]
+
+
+def build_history_snapshot(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """从完整热点雷达 payload 提炼单日极简历史快照。"""
+    sentiment = payload.get("sentiment") if isinstance(payload.get("sentiment"), dict) else {}
+    return {
+        "market_date": str(payload.get("market_date") or "").strip(),
+        "slot_label": str(payload.get("slot_label") or "").strip(),
+        "themes": _clean_name_list(payload.get("themes")),
+        "top_concepts": _clean_name_list(
+            payload.get("top_concepts"), limit=HISTORY_TOP_CONCEPTS_LIMIT
+        ),
+        "zt_count": max(0, _safe_int(sentiment.get("zt_count"), 0)),
+        "seal_rate": round(_safe_float(sentiment.get("seal_rate_pct"), 0.0), 1),
+    }
+
+
+def update_hot_radar_history(
+    history_days: List[Dict[str, Any]],
+    snapshot: Dict[str, Any],
+    max_days: int = HISTORY_MAX_DAYS,
+) -> List[Dict[str, Any]]:
+    """按 market_date 幂等覆盖并滚动保留最近 max_days 个交易日快照（纯函数）。"""
+    by_date: Dict[str, Dict[str, Any]] = {}
+    for entry in history_days:
+        if not isinstance(entry, dict):
+            continue
+        m_date = str(entry.get("market_date") or "").strip()
+        if _is_valid_iso_date(m_date):
+            by_date[m_date] = dict(entry)
+
+    snap_date = str(snapshot.get("market_date") or "").strip()
+    if _is_valid_iso_date(snap_date):
+        by_date[snap_date] = {
+            "market_date": snap_date,
+            "slot_label": str(snapshot.get("slot_label") or "").strip(),
+            "themes": _clean_name_list(snapshot.get("themes")),
+            "top_concepts": _clean_name_list(
+                snapshot.get("top_concepts"), limit=HISTORY_TOP_CONCEPTS_LIMIT
+            ),
+            "zt_count": max(0, _safe_int(snapshot.get("zt_count"), 0)),
+            "seal_rate": round(_safe_float(snapshot.get("seal_rate"), 0.0), 1),
+        }
+
+    ordered = [by_date[d] for d in sorted(by_date.keys())]
+    limit = max(1, int(max_days))
+    return ordered[-limit:]
+
+
+def compute_streak_days(
+    name: str,
+    market_date: str,
+    history_days: List[Dict[str, Any]],
+    field: str = "themes",
+) -> int:
+    """计算主线或概念截至 market_date 的连续上榜交易日数（含当日，至少为 1）。"""
+    norm_target = normalize_topic_name(name)
+    if not norm_target or not _is_valid_iso_date(market_date):
+        return 1
+
+    prior_days = sorted(
+        (
+            d
+            for d in history_days
+            if isinstance(d, dict)
+            and _is_valid_iso_date(d.get("market_date"))
+            and str(d["market_date"]).strip() < market_date
+        ),
+        key=lambda x: str(x["market_date"]).strip(),
+        reverse=True,
+    )
+
+    streak = 1
+    for day in prior_days:
+        day_names = {
+            normalize_topic_name(x) for x in (day.get(field) or []) if normalize_topic_name(x)
+        }
+        if norm_target in day_names:
+            streak += 1
+        else:
+            break
+    return streak
+
+
+def apply_streak_days(
+    payload: Dict[str, Any],
+    history_days: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """基于历史记录为 payload 中的 themes 与 top_concepts 逐项写入 streak_days。"""
+    market_date = str(payload.get("market_date") or "").strip()
+    for theme in payload.get("themes") or []:
+        if isinstance(theme, dict):
+            theme["streak_days"] = compute_streak_days(
+                str(theme.get("name") or ""),
+                market_date,
+                history_days,
+                field="themes",
+            )
+    for concept in payload.get("top_concepts") or []:
+        if isinstance(concept, dict):
+            concept["streak_days"] = compute_streak_days(
+                str(concept.get("name") or ""),
+                market_date,
+                history_days,
+                field="top_concepts",
+            )
+    return payload
+
+
+def save_hot_radar_history(
+    history_path: Path,
+    history_days: List[Dict[str, Any]],
+    updated_at: str = "",
+    max_days: int = HISTORY_MAX_DAYS,
+) -> None:
+    """原子保存近 5 日主线精简历史文件。"""
+    limit = max(1, int(max_days))
+    atomic_write_json(
+        history_path,
+        {
+            "updated_at": updated_at,
+            "max_days": limit,
+            "days": history_days[-limit:],
+        },
+    )
+
+
 def generate_hot_radar_data(
     now_dt: Optional[datetime] = None,
     override_date: Optional[str] = None,
     session: Optional[requests.Session] = None,
+    history_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """执行完整的大 A 热点雷达只读采集与分析，返回待落盘 JSON 字典。"""
     cur_dt = now_dt or _now_bj()
@@ -976,6 +1210,7 @@ def generate_hot_radar_data(
     else:
         base_date = cur_dt.date()
 
+    today_bj = base_date.strftime("%Y-%m-%d")
     slot_label = get_slot_label(cur_dt)
 
     news_items, st_news = fetch_sina_news(session=session)
@@ -998,10 +1233,12 @@ def generate_hot_radar_data(
         session=session,
     )
 
-    return {
+    is_non_trading_day = bool(market_date != today_bj)
+    payload: Dict[str, Any] = {
         "updated_at": cur_dt.strftime("%Y-%m-%d %H:%M:%S"),
         "slot_label": slot_label,
         "market_date": market_date,
+        "is_non_trading_day": is_non_trading_day,
         "sentiment": sentiment,
         "ai_enabled": ai_enabled,
         "market_summary": market_summary,
@@ -1018,6 +1255,26 @@ def generate_hot_radar_data(
         },
     }
 
+    history_days = load_hot_radar_history(history_path) if history_path is not None else []
+    apply_streak_days(payload, history_days)
+
+    if history_path is not None and (themes or top_concepts or zt_count > 0) and _is_valid_iso_date(market_date):
+        try:
+            snapshot = build_history_snapshot(payload)
+            updated_history = update_hot_radar_history(
+                history_days, snapshot, max_days=HISTORY_MAX_DAYS
+            )
+            save_hot_radar_history(
+                history_path,
+                updated_history,
+                updated_at=payload["updated_at"],
+                max_days=HISTORY_MAX_DAYS,
+            )
+        except Exception:
+            pass
+
+    return payload
+
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="大 A 热点雷达（仅限 1.5 万手瘾沙盒）只读情报生成脚本")
@@ -1027,6 +1284,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="输出 JSON 路径（默认 docs/hot_radar.json）",
     )
     parser.add_argument(
+        "--history",
+        default=None,
+        help="近 5 日主线历史 JSON 路径（默认与 --output 同目录的 hot_radar_history.json）",
+    )
+    parser.add_argument(
         "--date",
         default=None,
         help="可选指定基准日期（YYYYMMDD 或 YYYY-MM-DD），默认使用北京时间当日",
@@ -1034,8 +1296,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     output_path = Path(args.output)
+    history_path = Path(args.history) if args.history else (output_path.parent / "hot_radar_history.json")
     try:
-        payload = generate_hot_radar_data(override_date=args.date)
+        payload = generate_hot_radar_data(override_date=args.date, history_path=history_path)
     except Exception as exc:
         now_dt = _now_bj()
         fallback_date = now_dt.strftime("%Y-%m-%d")
@@ -1043,6 +1306,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "updated_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
             "slot_label": get_slot_label(now_dt),
             "market_date": fallback_date,
+            "is_non_trading_day": False,
             "sentiment": {
                 "zt_count": 0,
                 "zb_count": 0,
@@ -1063,6 +1327,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     atomic_write_json(output_path, payload)
     print(
         f"[hot_radar] wrote {output_path} | date={payload['market_date']} "
+        f"| closed={payload.get('is_non_trading_day', False)} "
         f"| slot={payload['slot_label']} | zt={payload['sentiment']['zt_count']} "
         f"| zb={payload['sentiment']['zb_count']} | ai={payload['ai_enabled']} "
         f"| themes={len(payload['themes'])}"

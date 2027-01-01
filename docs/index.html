@@ -1305,7 +1305,37 @@
       justify-content: space-between;
       gap: 6px;
     }
+    .hr-closed-hint {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      background: var(--surface-alt);
+      border: 1px dashed var(--border-strong);
+      line-height: 1.4;
+    }
+    .hr-streak-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--warn);
+      background: var(--warn-bg);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      line-height: 1.45;
+      white-space: nowrap;
+    }
     .hr-theme-name {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
       font-size: 14.5px;
       font-weight: 700;
       color: var(--ink);
@@ -1512,6 +1542,7 @@
           <span class="pill down sm">仅只读观察</span>
           <span class="pill neutral sm" id="hot-radar-mood-pill">待加载</span>
           <span class="pill neutral sm" id="hot-radar-mode-pill">独立沙盒</span>
+          <span class="hr-closed-hint" id="hot-radar-closed-pill" style="display:none">休市 · 展示上个交易日数据</span>
         </div>
         <div class="hr-summary-right">
           <span class="mono" id="hot-radar-updated" style="font-size:11.5px;color:var(--muted)">正在加载热点数据...</span>
@@ -3629,10 +3660,17 @@
       return 'up';
     }
 
+    function renderHrStreakBadge(streakDays) {
+      const days = Number(streakDays || 0);
+      if (!Number.isFinite(days) || days < 2) return '';
+      return `<span class="hr-streak-badge">${esc(`连榜 ${Math.floor(days)} 天`)}</span>`;
+    }
+
     function renderHotRadarEmpty(message) {
       const contentEl = document.getElementById('hot-radar-content');
       const moodEl = document.getElementById('hot-radar-mood-pill');
       const modeEl = document.getElementById('hot-radar-mode-pill');
+      const closedEl = document.getElementById('hot-radar-closed-pill');
       const updatedEl = document.getElementById('hot-radar-updated');
       if (moodEl) {
         moodEl.className = 'pill neutral sm';
@@ -3641,6 +3679,9 @@
       if (modeEl) {
         modeEl.className = 'pill neutral sm';
         modeEl.textContent = '独立沙盒';
+      }
+      if (closedEl) {
+        closedEl.style.display = 'none';
       }
       if (updatedEl) {
         updatedEl.textContent = '尚未检测到 hot_radar.json';
@@ -3654,12 +3695,14 @@
       const contentEl = document.getElementById('hot-radar-content');
       const moodEl = document.getElementById('hot-radar-mood-pill');
       const modeEl = document.getElementById('hot-radar-mode-pill');
+      const closedEl = document.getElementById('hot-radar-closed-pill');
       const updatedEl = document.getElementById('hot-radar-updated');
       if (!contentEl) return;
 
       const sent = hr.sentiment || {};
       const moodLabel = sent.mood_label || '冰点防守';
       const aiEnabled = Boolean(hr.ai_enabled);
+      const isNonTradingDay = Boolean(hr.is_non_trading_day);
       const slotLabel = hr.slot_label ? ` · ${hr.slot_label}` : '';
       const marketDate = hr.market_date || '—';
       const updatedAt = hr.updated_at || '—';
@@ -3671,6 +3714,14 @@
       if (modeEl) {
         modeEl.className = `pill ${aiEnabled ? 'lock' : 'half'} sm`;
         modeEl.textContent = aiEnabled ? 'DeepSeek AI' : '规则降级';
+      }
+      if (closedEl) {
+        if (isNonTradingDay) {
+          closedEl.textContent = '休市 · 展示上个交易日数据';
+          closedEl.style.display = 'inline-flex';
+        } else {
+          closedEl.style.display = 'none';
+        }
       }
       if (updatedEl) {
         updatedEl.textContent = `更新 ${updatedAt}${slotLabel} ｜ 数据日 ${marketDate}`;
@@ -3742,7 +3793,7 @@
               return `
                 <article class="hr-theme-card">
                   <div class="hr-theme-head">
-                    <div class="hr-theme-name">${esc(t.name || '未命名题材')}</div>
+                    <div class="hr-theme-name">${esc(t.name || '未命名题材')}${renderHrStreakBadge(t.streak_days)}</div>
                     <div class="hr-theme-tags">
                       <span class="pill ${hrStylePillClass(t.style)} sm">${esc(t.style || '消息驱动')}</span>
                       <span class="pill ${hrSustainPillClass(t.sustainability)} sm">${esc(t.sustainability || '短期波段')}</span>
@@ -3767,6 +3818,7 @@
               <span class="hr-concept-chip">
                 <span>${esc(c.name)}</span>
                 <span class="${clsSign(c.change_pct)}">${fmtSigned(c.change_pct, 2, '%')}</span>
+                ${renderHrStreakBadge(c.streak_days)}
               </span>
             `).join('')}
           </div>
