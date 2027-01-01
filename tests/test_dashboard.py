@@ -415,8 +415,33 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("crypto", payload["strategy_status"])
 
     def test_frontend_index_html_js_syntax_and_v6_components(self) -> None:
-        html_path = Path(__file__).resolve().parent.parent / "docs" / "index.html"
-        content = html_path.read_text(encoding="utf-8")
+        docs_dir = Path(__file__).resolve().parent.parent / "docs"
+        html_path = docs_dir / "index.html"
+        css_path = docs_dir / "assets" / "app.css"
+        js_path = docs_dir / "assets" / "app.js"
+
+        self.assertTrue(css_path.is_file(), "缺少抽离后的样式文件 docs/assets/app.css")
+        self.assertTrue(js_path.is_file(), "缺少抽离后的脚本文件 docs/assets/app.js")
+
+        html_content = html_path.read_text(encoding="utf-8")
+        css_content = css_path.read_text(encoding="utf-8")
+        js_content = js_path.read_text(encoding="utf-8")
+
+        # 校验 docs/index.html 正确以相对路径引入静态资源，且无残余大段内联样式/脚本
+        self.assertIn('<link rel="stylesheet" href="assets/app.css">', html_content)
+        self.assertIn('<script src="assets/app.js"></script>', html_content)
+
+        inline_styles = [
+            b for b in re.findall(r"<style[^>]*>(.*?)</style>", html_content, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        self.assertEqual(inline_styles, [], "docs/index.html 不应包含残余内联 <style> 样式块")
+
+        inline_scripts = [
+            b for b in re.findall(r"<script[^>]*>(.*?)</script>", html_content, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        self.assertEqual(inline_scripts, [], "docs/index.html 不应包含残余内联 <script> 脚本块")
+
+        combined = "\n".join([html_content, css_content, js_content])
 
         # 校验关键 v6 组件、DOM 锚点、挂单指引弹窗与渲染函数存在
         for token in (
@@ -438,27 +463,21 @@ class TestDashboard(unittest.TestCase):
             "copyTextToClipboard",
             "挂单指引",
         ):
-            self.assertIn(token, content, f"docs/index.html 缺少关键 v6 标识: {token}")
-
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", content, flags=re.DOTALL)
-        self.assertGreaterEqual(len(scripts), 1, "docs/index.html 应包含内联 JS 脚本")
+            self.assertIn(token, combined, f"前端静态文件缺少关键 v6 标识: {token}")
 
         node_bin = shutil.which("node")
         if node_bin:
-            for idx, js_code in enumerate(scripts):
-                js_tmp = self.tmp / f"index_script_{idx}.js"
-                js_tmp.write_text(js_code, encoding="utf-8")
-                proc = subprocess.run(
-                    [node_bin, "--check", str(js_tmp)],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"docs/index.html 内联 JS 语法校验失败 (script #{idx}):\n{proc.stderr}",
-                )
+            proc = subprocess.run(
+                [node_bin, "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"docs/assets/app.js 语法校验失败:\n{proc.stderr}",
+            )
 
     def test_position_order_guide_alt_major_and_rotation(self) -> None:
         pf = {
