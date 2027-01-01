@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -669,6 +669,274 @@ class TestDashboard(unittest.TestCase):
         etf = pos_map["512480"]
         self.assertEqual(etf["order_guide"]["mode"], "rotation")
         self.assertAlmostEqual(etf["init_risk"], 0.15, places=6)
+
+    @staticmethod
+    def _make_synthetic_equity_rows(
+        total_days: int = 45,
+        step_minutes: int = 30,
+        start_dt: datetime = datetime(2026, 11, 17, 12, 0, tzinfo=dashboard.BJ_TZ),
+    ) -> list[dict]:
+        rows = []
+        steps = int(total_days * 24 * 60 // step_minutes)
+        for i in range(steps + 1):
+            dt = start_dt + timedelta(minutes=i * step_minutes)
+            rows.append(
+                {
+                    "timestamp": dt.strftime("%Y-%m-%d %H:%M"),
+                    "a_share_equity": round(300000.0 + i * 2.0, 2),
+                    "a_share_realized": 0.0,
+                    "a_share_unrealized": round(i * 2.0, 2),
+                    "a_share_positions": 1,
+                    "okx_equity": round(7500.0 + i * 0.25, 2),
+                    "okx_realized": 0.0,
+                    "okx_unrealized": round(i * 0.25, 2),
+                    "okx_positions": 1,
+                }
+            )
+        return rows
+
+    def test_downsample_equity_history_tiers_anchors_and_ordering(self) -> None:
+        self.assertEqual(dashboard.downsample_equity_history([]), [])
+
+        rows = self._make_synthetic_equity_rows(total_days=45, step_minutes=30)
+        self.assertEqual(dashboard.downsample_equity_history([rows[0]]), [rows[0]])
+
+        latest_dt = dashboard._parse_dt(rows[-1]["timestamp"])
+        assert latest_dt is not None
+
+        # 选两个非桶末锚点：一个在 >30d 的盘中，一个在 7~30d 的 4H 桶中间
+        anchor_gt30 = (latest_dt - timedelta(days=36)).replace(hour=10, minute=30).strftime("%Y-%m-%d %H:%M")
+        anchor_7_30 = (latest_dt - timedelta(days=15)).replace(hour=9, minute=0).strftime("%Y-%m-%d %H:%M")
+        all_ts_set = {r["timestamp"] for r in rows}
+        self.assertIn(anchor_gt30, all_ts_set)
+        self.assertIn(anchor_7_30, all_ts_set)
+
+        # 打乱顺序并塞入重复时间戳，验证纯函数不改动入参且输出严格升序去重
+        messy_rows = list(reversed(rows)) + [dict(rows[10], okx_equity=9999.99)]
+        messy_snapshot = list(messy_rows)
+        ds = dashboard.downsample_equity_history(messy_rows, keep_timestamps={anchor_gt30, anchor_7_30})
+        self.assertEqual(messy_rows, messy_snapshot)
+
+        ds_ts = [r["timestamp"] for r in ds]
+        ds_dts = [dashboard._parse_dt(t) for t in ds_ts]
+        # 严格按时间升序且无重复 timestamp
+        self.assertEqual(len(ds_ts), len(set(ds_ts)))
+        for prev_dt, cur_dt in zip(ds_dts, ds_dts[1:]):
+            assert prev_dt is not None and cur_dt is not None
+            self.assertLess(prev_dt, cur_dt)
+
+        # 首条、末条与锚点必须保留
+        self.assertEqual(ds[0]["timestamp"], rows[0]["timestamp"])
+        self.assertEqual(ds[-1]["timestamp"], rows[-1]["timestamp"])
+        ds_ts_set = set(ds_ts)
+        self.assertIn(anchor_gt30, ds_ts_set)
+        self.assertIn(anchor_7_30, ds_ts_set)
+
+        # 1) 近 7 天内（<= 7d）：全部原始点 100% 保留
+        expected_recent = {
+            r["timestamp"]
+            for r in rows
+            if (latest_dt - dashboard._parse_dt(r["timestamp"])) <= timedelta(days=7)
+        }
+        actual_recent = {
+            t for t in ds_ts if (latest_dt - dashboard._parse_dt(t)) <= timedelta(days=7)
+        }
+        self.assertEqual(actual_recent, expected_recent)
+
+        # 2) 7~30 天内（7d < age <= 30d）：按 4H 分桶，每桶保留最后一条（+ 锚点）
+        expected_4h_buckets: dict[tuple, str] = {}
+        for r in rows:
+            dt = dashboard._parse_dt(r["timestamp"])
+            assert dt is not None
+            age = latest_dt - dt
+            if timedelta(days=7) < age <= timedelta(days=30):
+                expected_4h_buckets[(dt.date(), dt.hour // 4)] = r["timestamp"]
+        expected_mid = set(expected_4h_buckets.values()) | {anchor_7_30}
+        actual_mid = {
+            t for t in ds_ts if timedelta(days=7) < (latest_dt - dashboard._parse_dt(t)) <= timedelta(days=30)
+        }
+        self.assertEqual(actual_mid, expected_mid)
+        # 4H 桶中间非锚点应已被过滤掉
+        dropped_mid_ts = (latest_dt - timedelta(days=15)).replace(hour=9, minute=30).strftime("%Y-%m-%d %H:%M")
+        self.assertNotIn(dropped_mid_ts, ds_ts_set)
+
+        # 3) 超过 30 天（> 30d）：按自然日分桶，每日保留最后一条（+ 首条 + 锚点）
+        expected_1d_buckets: dict = {}
+        for r in rows:
+            dt = dashboard._parse_dt(r["timestamp"])
+            assert dt is not None
+            if (latest_dt - dt) > timedelta(days=30):
+                expected_1d_buckets[dt.date()] = r["timestamp"]
+        expected_old = set(expected_1d_buckets.values()) | {rows[0]["timestamp"], anchor_gt30}
+        actual_old = {
+            t for t in ds_ts if (latest_dt - dashboard._parse_dt(t)) > timedelta(days=30)
+        }
+        self.assertEqual(actual_old, expected_old)
+        # >30d 的非首条、非日末、非锚点应被过滤掉
+        dropped_old_ts = (latest_dt - timedelta(days=36)).replace(hour=11, minute=0).strftime("%Y-%m-%d %H:%M")
+        self.assertNotIn(dropped_old_ts, ds_ts_set)
+
+    def test_drawdown_analytics_downsampled_metrics_and_index_remapping(self) -> None:
+        rows = self._make_synthetic_equity_rows(total_days=45, step_minutes=30)
+        # 构造稳定基线后，在 >30d 区域注入 A 股最大回撤（峰 -> 谷 -> 修复，均为非日末时间点）
+        # 在 7~30d 区域注入 OKX 最大回撤（峰 -> 谷，未修复，均为非 4H 桶末时间点）
+        for r in rows:
+            r["a_share_equity"] = 300000.0
+            r["okx_equity"] = 7500.0
+
+        latest_dt = dashboard._parse_dt(rows[-1]["timestamp"])
+        assert latest_dt is not None
+        ts_to_idx = {r["timestamp"]: i for i, r in enumerate(rows)}
+
+        a_peak_ts = (latest_dt - timedelta(days=38)).replace(hour=10, minute=30).strftime("%Y-%m-%d %H:%M")
+        a_trough_ts = (latest_dt - timedelta(days=36)).replace(hour=14, minute=0).strftime("%Y-%m-%d %H:%M")
+        a_rec_ts = (latest_dt - timedelta(days=33)).replace(hour=11, minute=30).strftime("%Y-%m-%d %H:%M")
+
+        o_peak_ts = (latest_dt - timedelta(days=20)).replace(hour=9, minute=0).strftime("%Y-%m-%d %H:%M")
+        o_trough_ts = (latest_dt - timedelta(days=14)).replace(hour=13, minute=30).strftime("%Y-%m-%d %H:%M")
+
+        i_ap, i_at, i_ar = ts_to_idx[a_peak_ts], ts_to_idx[a_trough_ts], ts_to_idx[a_rec_ts]
+        i_op, i_ot = ts_to_idx[o_peak_ts], ts_to_idx[o_trough_ts]
+
+        for i in range(i_ap, i_at):
+            rows[i]["a_share_equity"] = 330000.0 if i == i_ap else 315000.0
+        rows[i_at]["a_share_equity"] = 297000.0  # -10.0% from 330000
+        for i in range(i_at + 1, i_ar):
+            rows[i]["a_share_equity"] = 310000.0
+        for i in range(i_ar, len(rows)):
+            rows[i]["a_share_equity"] = 333000.0  # 修复并创新高
+
+        for i in range(i_op, i_ot):
+            rows[i]["okx_equity"] = 9000.0 if i == i_op else 8200.0
+        rows[i_ot]["okx_equity"] = 7200.0  # -20.0% from 9000
+        for i in range(i_ot + 1, len(rows)):
+            rows[i]["okx_equity"] = 7800.0  # 持续水下未修复
+
+        pf = {
+            "created_at": rows[0]["timestamp"],
+            "updated_at": rows[-1]["timestamp"],
+            "a_share": {"initial_capital": 300000.0, "cash": 333000.0, "realized_pnl": 33000.0, "positions": {}},
+            "okx": {"initial_capital": 7500.0, "cash": 7800.0, "realized_pnl": 300.0, "positions": {}},
+        }
+
+        full_dd = dashboard.build_drawdown_analytics(rows, a_init=300000.0, o_init=7500.0)
+        payload = dashboard.build_dashboard_payload(pf, [], rows)
+        ds_dd = payload["drawdown_analytics"]
+
+        # 确认发生了显著降采样且元信息一致
+        self.assertEqual(payload["equity_history_meta"]["raw_count"], len(rows))
+        self.assertEqual(payload["equity_history_meta"]["exported_count"], len(payload["equity_history"]))
+        self.assertLess(len(payload["equity_history"]), len(rows) // 3)
+        self.assertEqual(ds_dd["timestamps"], [r["timestamp"] for r in payload["equity_history"]])
+
+        # 核心汇总指标必须与全量原始计算 100% 完全一致
+        core_fields = (
+            "max_drawdown_pct",
+            "max_drawdown_abs",
+            "current_drawdown_pct",
+            "peak_value",
+            "max_dd_peak_time",
+            "max_dd_trough_time",
+            "max_dd_recovery_time",
+            "recovered",
+            "recovery_hours",
+            "underwater_points",
+            "current_underwater_points",
+        )
+        exported_len = len(payload["equity_history"])
+        for scope, arr_keys in (
+            ("overview", ("nav", "return_pct", "a_return_pct", "okx_return_pct", "series")),
+            ("a_share", ("equity", "return_pct", "series")),
+            ("okx", ("equity", "return_pct", "series")),
+        ):
+            for k in arr_keys:
+                self.assertEqual(len(ds_dd[scope][k]), exported_len, f"{scope}.{k} 长度应与降采样序列一致")
+            for k in core_fields:
+                self.assertEqual(
+                    ds_dd[scope][k],
+                    full_dd[scope][k],
+                    f"{scope}.{k} 应与全量计算口径 100% 一致",
+                )
+            # 校验重映射后的索引精确指向降采样序列里的对应锚点
+            p_idx = ds_dd[scope]["max_dd_peak_idx"]
+            t_idx = ds_dd[scope]["max_dd_trough_idx"]
+            r_idx = ds_dd[scope]["max_dd_recovery_idx"]
+            self.assertIsNotNone(p_idx)
+            self.assertIsNotNone(t_idx)
+            self.assertEqual(ds_dd["timestamps"][p_idx], full_dd[scope]["max_dd_peak_time"])
+            self.assertEqual(ds_dd["timestamps"][t_idx], full_dd[scope]["max_dd_trough_time"])
+            self.assertEqual(ds_dd[scope]["series"][p_idx], 0.0)
+            self.assertAlmostEqual(ds_dd[scope]["series"][t_idx], -full_dd[scope]["max_drawdown_pct"], places=2)
+            if full_dd[scope]["max_dd_recovery_time"]:
+                self.assertIsNotNone(r_idx)
+                self.assertEqual(ds_dd["timestamps"][r_idx], full_dd[scope]["max_dd_recovery_time"])
+                self.assertEqual(ds_dd[scope]["series"][r_idx], 0.0)
+            else:
+                self.assertIsNone(r_idx)
+
+        # 验证 A股 已修复、OKX 未修复的特定锚点时间被精确保留
+        self.assertEqual(ds_dd["a_share"]["max_dd_peak_time"], a_peak_ts)
+        self.assertEqual(ds_dd["a_share"]["max_dd_trough_time"], a_trough_ts)
+        self.assertEqual(ds_dd["a_share"]["max_dd_recovery_time"], a_rec_ts)
+        self.assertTrue(ds_dd["a_share"]["recovered"])
+        self.assertEqual(ds_dd["okx"]["max_dd_peak_time"], o_peak_ts)
+        self.assertEqual(ds_dd["okx"]["max_dd_trough_time"], o_trough_ts)
+        self.assertFalse(ds_dd["okx"]["recovered"])
+        self.assertIsNone(ds_dd["okx"]["max_dd_recovery_idx"])
+
+        # 独立调用 build_drawdown_analytics(..., downsample=True) 与 payload 一致
+        ds_direct = dashboard.build_drawdown_analytics(rows, a_init=300000.0, o_init=7500.0, downsample=True)
+        self.assertEqual(ds_direct, ds_dd)
+
+    def test_export_dashboard_json_compact_and_preserves_full_csv(self) -> None:
+        rows = self._make_synthetic_equity_rows(total_days=45, step_minutes=30)
+        eq_csv = self.tmp / "data" / "equity_history.csv"
+        header = ",".join(dashboard.EQUITY_FIELDNAMES)
+        body = "\n".join(
+            ",".join(str(r[col]) for col in dashboard.EQUITY_FIELDNAMES)
+            for r in rows
+        )
+        eq_csv.write_text(f"{header}\n{body}\n", encoding="utf-8")
+
+        pf = {
+            "created_at": rows[0]["timestamp"],
+            "updated_at": rows[-1]["timestamp"],
+            "a_share": {
+                "initial_capital": 300000.0,
+                "cash": rows[-1]["a_share_equity"],
+                "realized_pnl": 0.0,
+                "positions": {},
+            },
+            "okx": {
+                "initial_capital": 7500.0,
+                "cash": rows[-1]["okx_equity"],
+                "realized_pnl": 0.0,
+                "positions": {},
+            },
+        }
+
+        payload = dashboard.refresh_dashboard(pf, base_dir=self.tmp, fetch_tracks=False, fetch_macro=False)
+
+        # 1) data/equity_history.csv 必须保持全量完整，不能被降采样删减
+        csv_lines = [ln for ln in eq_csv.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(csv_lines) - 1, len(rows))
+
+        # 2) docs/dashboard_data.json 应使用紧凑序列化且体积显著下降
+        out_json = self.tmp / "docs" / "dashboard_data.json"
+        compact_text = out_json.read_text(encoding="utf-8")
+        self.assertNotIn("\n  ", compact_text)
+        self.assertEqual(compact_text, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+        # 构造未降采样 + indent=2 基线进行体积对比
+        full_dd = dashboard.build_drawdown_analytics(rows, a_init=300000.0, o_init=7500.0)
+        unoptimized_payload = dict(payload)
+        unoptimized_payload["equity_history"] = rows
+        unoptimized_payload["drawdown_analytics"] = full_dd
+        unoptimized_text = json.dumps(unoptimized_payload, ensure_ascii=False, indent=2)
+
+        compact_bytes = len(compact_text.encode("utf-8"))
+        unoptimized_bytes = len(unoptimized_text.encode("utf-8"))
+        self.assertLess(compact_bytes, unoptimized_bytes * 0.30)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -527,6 +527,82 @@ def sync_equity_history(
         _atomic_write_text(equity_csv_path, buf.getvalue(), encoding="utf-8")
 
     return rows
+
+
+def downsample_equity_history(
+    rows: List[Dict[str, Any]],
+    keep_timestamps: Optional[Iterable[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    对净值历史记录进行分层降采样（纯函数，不修改输入列表）：
+    以最后一条记录的时间戳为基准 latest_dt：
+    - 近 7 天内（age <= 7d）：保留全部原始点；
+    - 7~30 天内（7d < age <= 30d）：按每 4 小时分桶，每桶保留最后一条记录；
+    - 超过 30 天（age > 30d）：按自然日分桶，每日保留最后一条记录；
+    强制保留首条、末条，以及 keep_timestamps 指定的锚点时间戳。
+    返回列表严格按时间升序且无重复 timestamp。
+    """
+    if not rows:
+        return []
+
+    keep_set: Set[str] = {
+        str(ts).strip() for ts in (keep_timestamps or ()) if str(ts).strip()
+    }
+    min_dt = datetime.min.replace(tzinfo=BJ_TZ)
+
+    indexed: List[Tuple[datetime, int, str, Optional[datetime], Dict[str, Any]]] = []
+    for orig_idx, row in enumerate(rows):
+        ts_str = str(row.get("timestamp") or "").strip()
+        dt = _parse_dt(ts_str)
+        indexed.append((dt if dt is not None else min_dt, orig_idx, ts_str, dt, row))
+    indexed.sort(key=lambda item: (item[0], item[1]))
+
+    # 去重相同 timestamp（保留排序后更靠后的记录），保证返回无重复时间戳
+    deduped: List[Tuple[str, Optional[datetime], Dict[str, Any]]] = []
+    ts_to_pos: Dict[str, int] = {}
+    for _, _, ts_str, dt, row in indexed:
+        if ts_str in ts_to_pos:
+            deduped[ts_to_pos[ts_str]] = (ts_str, dt, row)
+        else:
+            ts_to_pos[ts_str] = len(deduped)
+            deduped.append((ts_str, dt, row))
+
+    if len(deduped) <= 1:
+        return [item[2] for item in deduped]
+
+    latest_dt: Optional[datetime] = None
+    for _, dt, _ in reversed(deduped):
+        if dt is not None:
+            latest_dt = dt
+            break
+
+    if latest_dt is None:
+        return [item[2] for item in deduped]
+
+    seven_days = timedelta(days=7)
+    thirty_days = timedelta(days=30)
+
+    kept_indices: Set[int] = {0, len(deduped) - 1}
+    bucket_4h: Dict[Tuple[Any, int], int] = {}
+    bucket_1d: Dict[Any, int] = {}
+
+    for pos, (ts_str, dt, _) in enumerate(deduped):
+        if ts_str in keep_set or dt is None:
+            kept_indices.add(pos)
+        if dt is None:
+            continue
+        age = latest_dt - dt
+        if age <= seven_days:
+            kept_indices.add(pos)
+        elif age <= thirty_days:
+            bucket_4h[(dt.date(), dt.hour // 4)] = pos
+        else:
+            bucket_1d[dt.date()] = pos
+
+    kept_indices.update(bucket_4h.values())
+    kept_indices.update(bucket_1d.values())
+
+    return [deduped[i][2] for i in sorted(kept_indices)]
 
 
 def render_equity_svg(
@@ -1665,13 +1741,92 @@ def compute_underwater_drawdown(
     }
 
 
+def _extract_drawdown_anchors(analytics: Dict[str, Any]) -> Set[str]:
+    """提取总览/A股/OKX 三视角的最大回撤峰/谷/修复锚点时间戳集合。"""
+    anchors: Set[str] = set()
+    for scope_key in ("overview", "a_share", "okx"):
+        scope_data = analytics.get(scope_key)
+        if not isinstance(scope_data, dict):
+            continue
+        for field in ("max_dd_peak_time", "max_dd_trough_time", "max_dd_recovery_time"):
+            ts_val = str(scope_data.get(field) or "").strip()
+            if ts_val:
+                anchors.add(ts_val)
+    return anchors
+
+
+def _project_drawdown_analytics(
+    full_analytics: Dict[str, Any],
+    exported_rows: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    将基于全量原始 equity_rows 计算出的回撤分析投影到降采样后的 exported_rows：
+    - 核心汇总指标（max_drawdown_pct/abs、peak_value、peak/trough/recovery time、
+      recovered、recovery_hours、underwater_points、current_underwater_points 等）
+      与全量计算 100% 保持一致；
+    - 仅对导出曲线数组（timestamps / nav / equity / return_pct / a_return_pct /
+      okx_return_pct / series）应用降采样；
+    - 将 max_dd_peak_idx / max_dd_trough_idx / max_dd_recovery_idx 重映射到降采样后序列索引。
+    """
+    raw_timestamps = [str(ts).strip() for ts in (full_analytics.get("timestamps") or [])]
+    raw_ts_to_idx: Dict[str, int] = {}
+    for idx, ts in enumerate(raw_timestamps):
+        raw_ts_to_idx[ts] = idx
+
+    kept_raw_indices: List[int] = []
+    exported_timestamps: List[str] = []
+    for row in exported_rows:
+        ts = str(row.get("timestamp") or "").strip()
+        raw_idx = raw_ts_to_idx.get(ts)
+        if raw_idx is not None:
+            kept_raw_indices.append(raw_idx)
+            exported_timestamps.append(raw_timestamps[raw_idx])
+
+    exp_ts_to_idx: Dict[str, int] = {ts: idx for idx, ts in enumerate(exported_timestamps)}
+
+    def _project_scope(scope_data: Dict[str, Any], array_keys: Tuple[str, ...]) -> Dict[str, Any]:
+        projected = dict(scope_data)
+        for key in array_keys:
+            arr = scope_data.get(key)
+            if isinstance(arr, list):
+                projected[key] = [arr[i] for i in kept_raw_indices if i < len(arr)]
+        for idx_key, time_key in (
+            ("max_dd_peak_idx", "max_dd_peak_time"),
+            ("max_dd_trough_idx", "max_dd_trough_time"),
+            ("max_dd_recovery_idx", "max_dd_recovery_time"),
+        ):
+            orig_idx = scope_data.get(idx_key)
+            t_val = str(scope_data.get(time_key) or "").strip()
+            projected[idx_key] = exp_ts_to_idx.get(t_val) if (orig_idx is not None and t_val) else None
+        return projected
+
+    return {
+        "timestamps": exported_timestamps,
+        "overview": _project_scope(
+            full_analytics["overview"],
+            ("nav", "return_pct", "a_return_pct", "okx_return_pct", "series"),
+        ),
+        "a_share": _project_scope(
+            full_analytics["a_share"],
+            ("equity", "return_pct", "series"),
+        ),
+        "okx": _project_scope(
+            full_analytics["okx"],
+            ("equity", "return_pct", "series"),
+        ),
+    }
+
+
 def build_drawdown_analytics(
     equity_rows: List[Dict[str, Any]],
     a_init: float,
     o_init: float,
+    *,
+    downsample: bool = False,
+    exported_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """构建总览（等权归一化净值 100 基点）、A股、OKX 三视角的净值与水下回撤序列。"""
-    timestamps = [str(r.get("timestamp") or "") for r in equity_rows]
+    timestamps = [str(r.get("timestamp") or "").strip() for r in equity_rows]
     a_vals = [_safe_float(r.get("a_share_equity"), a_init) for r in equity_rows]
     o_vals = [_safe_float(r.get("okx_equity"), o_init) for r in equity_rows]
 
@@ -1692,7 +1847,7 @@ def build_drawdown_analytics(
         overview_rets.append(round(comb_r, 2))
         overview_nav.append(round(100.0 * (1.0 + comb_r / 100.0), 4))
 
-    return {
+    full_analytics = {
         "timestamps": timestamps,
         "overview": {
             "label": "双账户综合净值 (100基点)",
@@ -1718,6 +1873,14 @@ def build_drawdown_analytics(
             **compute_underwater_drawdown(timestamps, o_vals),
         },
     }
+
+    if exported_rows is not None:
+        return _project_drawdown_analytics(full_analytics, exported_rows)
+    if downsample:
+        anchors = _extract_drawdown_anchors(full_analytics)
+        ds_rows = downsample_equity_history(equity_rows, keep_timestamps=anchors)
+        return _project_drawdown_analytics(full_analytics, ds_rows)
+    return full_analytics
 
 
 def classify_strategy_bucket(trade: Dict[str, Any]) -> str:
@@ -2030,11 +2193,14 @@ def build_dashboard_payload(
 
     gates = macro_gates if isinstance(macro_gates, dict) else fetch_macro_gates(cfg, enabled=False)
     strategy_status = build_strategy_status(portfolio, positions, cfg, gates, updated_dt)
-    drawdown_analytics = build_drawdown_analytics(
+    full_drawdown_analytics = build_drawdown_analytics(
         equity_rows,
         a_init=a_snap["initial_capital"],
         o_init=o_snap["initial_capital"],
     )
+    dd_anchors = _extract_drawdown_anchors(full_drawdown_analytics)
+    exported_equity_rows = downsample_equity_history(equity_rows, keep_timestamps=dd_anchors)
+    drawdown_analytics = _project_drawdown_analytics(full_drawdown_analytics, exported_equity_rows)
     sector_distribution = build_sector_distribution(positions, cfg)
 
     return {
@@ -2049,7 +2215,11 @@ def build_dashboard_payload(
         "overall": all_stats,
         "accounts": {"a_share": a_snap, "okx": o_snap},
         "positions": positions,
-        "equity_history": equity_rows,
+        "equity_history": exported_equity_rows,
+        "equity_history_meta": {
+            "raw_count": len(equity_rows),
+            "exported_count": len(exported_equity_rows),
+        },
         "stats": {
             "by_strategy_bucket": by_strategy_bucket,
             "by_market": by_market,
@@ -2201,7 +2371,11 @@ def update_readme_dashboard(payload: Dict[str, Any], readme_path: Path) -> None:
 
 
 def export_dashboard_json(payload: Dict[str, Any], out_path: Path) -> None:
-    _atomic_write_text(out_path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(
+        out_path,
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
 
 
 def refresh_dashboard(
