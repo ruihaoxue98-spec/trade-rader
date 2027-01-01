@@ -58,22 +58,21 @@ jobs:
       - name: Run full offline unit test suite
         run: python -m unittest discover -s tests -v
 
-      - name: Check docs/index.html inline JS syntax (node --check)
+      - name: Check docs/assets/app.js syntax and static asset references (node --check)
         run: |
+          node --check docs/assets/app.js
           python - <<'PY'
           import re
-          import subprocess
-          import tempfile
           from pathlib import Path
 
           html = Path("docs/index.html").read_text(encoding="utf-8")
-          blocks = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.S | re.I)
-          inline_blocks = [b for b in blocks if b.strip()]
-          assert inline_blocks, "Expected at least one inline <script> block in docs/index.html"
-          for idx, code in enumerate(inline_blocks, start=1):
-              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tf:
-                  tf.write(code)
-                  tf.flush()
-                  subprocess.run(["node", "--check", tf.name], check=True)
-          print(f"node --check OK: {len(inline_blocks)} inline JS block(s) validated.")
+          assert Path("docs/assets/app.css").is_file(), "Missing docs/assets/app.css"
+          assert Path("docs/assets/app.js").is_file(), "Missing docs/assets/app.js"
+          assert '<link rel="stylesheet" href="assets/app.css">' in html
+          assert '<script src="assets/app.js"></script>' in html
+          inline_styles = [b for b in re.findall(r"<style[^>]*>(.*?)</style>", html, flags=re.S | re.I) if b.strip()]
+          inline_scripts = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S | re.I) if b.strip()]
+          assert not inline_styles, "Unexpected inline <style> block in docs/index.html"
+          assert not inline_scripts, "Unexpected inline <script> block in docs/index.html"
+          print("node --check docs/assets/app.js & static asset checks OK.")
           PY

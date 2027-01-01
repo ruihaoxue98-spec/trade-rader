@@ -332,12 +332,28 @@ class TestV603StopAuditFixes(unittest.TestCase):
         self.assertTrue(pos_s["be_moved"])
         self.assertAlmostEqual(pos_s["trail_stop"], 88.0, places=6)
 
-    # ==================== 4. docs/index.html 挂单弹窗安全/一致性 & README 口径校验 ====================
+    # ==================== 4. 前端挂单弹窗安全/一致性 & README 口径校验 ====================
     def test_order_guide_html_rotation_and_crypto_guardrails(self) -> None:
-        html_text = (REPO_ROOT / "docs" / "index.html").read_text(encoding="utf-8")
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html_text, flags=re.DOTALL)
-        self.assertGreaterEqual(len(scripts), 1)
-        js_code = "\n".join(scripts)
+        docs_dir = REPO_ROOT / "docs"
+        html_text = (docs_dir / "index.html").read_text(encoding="utf-8")
+        css_path = docs_dir / "assets" / "app.css"
+        js_path = docs_dir / "assets" / "app.js"
+        self.assertTrue(css_path.is_file(), "缺少 docs/assets/app.css")
+        self.assertTrue(js_path.is_file(), "缺少 docs/assets/app.js")
+        self.assertIn('<link rel="stylesheet" href="assets/app.css">', html_text)
+        self.assertIn('<script src="assets/app.js"></script>', html_text)
+        inline_styles = [
+            b for b in re.findall(r"<style[^>]*>(.*?)</style>", html_text, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        inline_scripts = [
+            b for b in re.findall(r"<script[^>]*>(.*?)</script>", html_text, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        self.assertEqual(inline_styles, [], "docs/index.html 不应包含残余内联 <style> 样式块")
+        self.assertEqual(inline_scripts, [], "docs/index.html 不应包含残余内联 <script> 脚本块")
+
+        css_text = css_path.read_text(encoding="utf-8")
+        js_code = js_path.read_text(encoding="utf-8")
+        combined = "\n".join([html_text, css_text, js_code])
 
         # 1) 静态校验：关键防呆与轮动退出说明
         for token in (
@@ -352,7 +368,7 @@ class TestV603StopAuditFixes(unittest.TestCase):
             "只减仓",
             "任一触发后需及时撤销另一单",
         ):
-            self.assertIn(token, js_code, f"docs/index.html 缺少预期文案: {token}")
+            self.assertIn(token, combined, f"前端静态文件缺少预期文案: {token}")
 
         # 2) 使用 Node.js 真实执行 openOrderGuideModal，验证 4 种典型仓位的渲染输出
         node_bin = shutil.which("node")
@@ -446,10 +462,8 @@ class TestV603StopAuditFixes(unittest.TestCase):
         payload = dashboard.build_dashboard_payload(pf, [], [])
         pos_map = {p["symbol"]: p for p in payload["positions"]}
 
-        # 先做 node --check
-        js_file = self.tmp_path / "index_inline.js"
-        js_file.write_text(js_code, encoding="utf-8")
-        chk = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True, timeout=15)
+        # 先直接对 docs/assets/app.js 做 node --check
+        chk = subprocess.run([node_bin, "--check", str(js_path)], capture_output=True, text=True, timeout=15)
         self.assertEqual(chk.returncode, 0, f"node --check failed:\n{chk.stderr}")
 
         # 在沙箱 VM 中加载脚本并运行 openOrderGuideModal
@@ -524,7 +538,7 @@ class TestV603StopAuditFixes(unittest.TestCase):
         pos_json = self.tmp_path / "positions.json"
         pos_json.write_text(json.dumps(pos_map, ensure_ascii=False), encoding="utf-8")
         run_res = subprocess.run(
-            [node_bin, str(runner), str(js_file), str(pos_json)],
+            [node_bin, str(runner), str(js_path), str(pos_json)],
             capture_output=True,
             text=True,
             timeout=15,

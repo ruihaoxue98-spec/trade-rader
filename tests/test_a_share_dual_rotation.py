@@ -482,14 +482,33 @@ class TestAShareDualRotation(unittest.TestCase):
         self.assertNotIn("`1.2750`", readme)
         self.assertNotIn("`127.500`", readme)
 
-        # 前端 docs/index.html 内嵌 JS 语法检查
-        html_text = (Path(dashboard.BASE_DIR) / "docs" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("核心ETF双周轮动", html_text)
-        self.assertIn("卫星龙头月度轮动", html_text)
-        m = re.search(r"<script>(.*)</script>", html_text, re.DOTALL)
-        self.assertIsNotNone(m)
-        js_path = self.tmp / "index_check.js"
-        js_path.write_text(m.group(1), encoding="utf-8")
+        # 前端静态拆分资产引用、文案与 JS 语法检查
+        docs_dir = Path(dashboard.BASE_DIR) / "docs"
+        html_text = (docs_dir / "index.html").read_text(encoding="utf-8")
+        css_path = docs_dir / "assets" / "app.css"
+        js_path = docs_dir / "assets" / "app.js"
+        self.assertTrue(css_path.is_file())
+        self.assertTrue(js_path.is_file())
+        self.assertIn('<link rel="stylesheet" href="assets/app.css">', html_text)
+        self.assertIn('<script src="assets/app.js"></script>', html_text)
+        inline_styles = [
+            b for b in re.findall(r"<style[^>]*>(.*?)</style>", html_text, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        inline_scripts = [
+            b for b in re.findall(r"<script[^>]*>(.*?)</script>", html_text, flags=re.DOTALL | re.I) if b.strip()
+        ]
+        self.assertEqual(inline_styles, [])
+        self.assertEqual(inline_scripts, [])
+
+        combined = "\n".join(
+            [
+                html_text,
+                css_path.read_text(encoding="utf-8"),
+                js_path.read_text(encoding="utf-8"),
+            ]
+        )
+        self.assertIn("核心ETF双周轮动", combined)
+        self.assertIn("卫星龙头月度轮动", combined)
         subprocess.run(["node", "--check", str(js_path)], check=True)
 
 
