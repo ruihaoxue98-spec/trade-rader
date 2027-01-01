@@ -21,6 +21,7 @@ from radar.config_time import (
     PORTFOLIO_PATH,
     TRADES_CSV_PATH,
     WEEKLY_REPORT_PATH,
+    extract_a_share_code,
     fmt_price,
     now_bj,
 )
@@ -85,11 +86,13 @@ def format_positions_snapshot_lines(portfolio: Dict[str, Any]) -> List[str]:
         for sym, pos in positions.items():
             mkt = str(pos.get("market") or ("a_share" if acc_key == "a_share" else "okx_crypto"))
             raw_name = re.sub(r"\s+", "", str(pos.get("name") or sym)).replace("|", "/")
+            tranche_id = str(pos.get("tranche_id") or "").strip()
+            tranche_suffix = f"[{tranche_id}]" if tranche_id else ""
             side_cn = "多" if pos.get("side") == "long" else "空"
             lev = float(pos.get("leverage", 1.0))
             lev_txt = f"{int(round(lev))}x" if acc_key == "okx" and lev > 1.0 else ""
             half_txt = "·余半" if pos.get("partial_tp_done") else ""
-            tag_txt = f"{raw_name}({side_cn}{lev_txt}{half_txt})"
+            tag_txt = f"{raw_name}{tranche_suffix}({side_cn}{lev_txt}{half_txt})"
 
             entry_p = float(pos.get("entry_price", 0.0))
             last_p = float(pos.get("last_price", entry_p))
@@ -177,7 +180,12 @@ def normalize_portfolio(pf: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, An
             pos.setdefault("last_checked_ts", 0)
             pos.setdefault("leverage", 1.0)
             pos.setdefault("entry_rr", "")
-            pos.setdefault("asset_type", ("etf" if sym.startswith(("5", "1")) else "stock") if acc_key == "a_share" else "perp")
+            if acc_key == "a_share":
+                clean_code = extract_a_share_code(sym, pos)
+                pos.setdefault("symbol", clean_code)
+                pos.setdefault("asset_type", "etf" if clean_code.startswith(("5", "1")) else "stock")
+            else:
+                pos.setdefault("asset_type", "perp")
     return pf
 
 
@@ -369,7 +377,8 @@ def _calc_trade_pnl_and_fee(
     """统一计算单笔（全仓或分批）结算毛盈亏、税费、净盈亏、保证金收益率与币种单位。"""
     gross_pnl = notional * pnl_ratio
     if acc_key == "a_share":
-        is_etf = pos.get("asset_type") == "etf" or symbol.startswith(("5", "1"))
+        clean_code = extract_a_share_code(symbol, pos)
+        is_etf = pos.get("asset_type") == "etf" or clean_code.startswith(("5", "1"))
         sell_rate = cfg["accounts"]["a_share"]["sell_fee_rate_etf"] if is_etf else cfg["accounts"]["a_share"]["sell_fee_rate_stock"]
         fee = notional * cfg["accounts"]["a_share"]["buy_fee_rate"] + max(notional + gross_pnl, 0.0) * sell_rate
         unit = "元"

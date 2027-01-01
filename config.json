@@ -198,7 +198,10 @@
     "a_rot_sat_weight": 0.5,
     "a_rot_sat_top_k": 2,
     "a_rot_sat_rebalance_trading_days": 20,
-    "a_rot_sat_max_per_sector": 1
+    "a_rot_sat_max_per_sector": 1,
+    "a_rot_sat_staggered_enabled": true,
+    "a_rot_sat_tranche_offset_td": 10,
+    "a_rot_sat_lot_overrun_tolerance": 1.20
   },
   "a_share_rotation_pools": {
     "core_etfs": [

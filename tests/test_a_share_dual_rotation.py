@@ -116,8 +116,9 @@ class TestAShareDualRotation(unittest.TestCase):
         self.assertTrue(all(x.get("sector") for x in pools["sat_stocks"]))
 
     def test_dual_bucket_normal_entry_weights_and_dates(self) -> None:
-        """510300 > EMA60 时，核心 ETF 桶 50%(Top 3) 与卫星个股桶 50%(Top 2) 各自建仓并记录双桶调仓日期。"""
+        """510300 > EMA60 时，核心 ETF 桶 50%(Top 3) 与卫星个股桶 50%(Top 2) 各自建仓并记录双桶调仓日期（v6 单卫星桶回归）。"""
         cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["a_rot_sat_staggered_enabled"] = False
         cfg["a_share_rotation_pools"] = {
             "core_etfs": [
                 {"code": "515880", "name": "通信ETF", "asset_type": "etf", "sector": "光通信"},
@@ -176,8 +177,9 @@ class TestAShareDualRotation(unittest.TestCase):
         self.assertEqual(mock_push.call_count, 5)
 
     def test_satellite_bucket_enforces_max_one_per_sector(self) -> None:
-        """卫星桶同行业限 1 只：前三名同属光通信时，仅选第 1 名，顺延选取半导体龙头。"""
+        """卫星桶同行业限 1 只：前三名同属光通信时，仅选第 1 名，顺延选取半导体龙头（v6 单卫星桶回归）。"""
         cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["a_rot_sat_staggered_enabled"] = False
         cfg["a_share_rotation_pools"] = {
             "core_etfs": [{"code": "515880", "name": "通信ETF", "asset_type": "etf", "sector": "光通信"}],
             "sat_stocks": [
@@ -383,8 +385,9 @@ class TestAShareDualRotation(unittest.TestCase):
         self.assertEqual(mock_push.call_count, 0)
 
     def test_independent_cadence_core_rebalances_while_sat_holds(self) -> None:
-        """核心 ETF 桶满 10 个交易日触发调仓，而卫星个股桶未满 20 个交易日维持原持仓与原调仓日。"""
+        """核心 ETF 桶满 10 个交易日触发调仓，而卫星个股桶未满 20 个交易日维持原持仓与原调仓日（v6 单卫星桶回归）。"""
         cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["a_rot_sat_staggered_enabled"] = False
         cfg["a_share_rotation_pools"] = {
             "core_etfs": [
                 {"code": "515880", "name": "通信ETF", "asset_type": "etf", "sector": "光通信"},

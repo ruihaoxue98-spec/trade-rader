@@ -20,13 +20,16 @@ from radar.config_time import (
     CRYPTO_LINKED_US_STOCKS,
     NY_TZ,
     count_trading_days,
+    extract_a_share_code,
     fmt_price,
+    get_a_share_sat_tranche_id,
     is_a_share_entry_time,
     is_a_share_rotation_position,
     is_a_share_t0_etf,
     is_a_share_trading_time,
     is_us_stock_entry_time,
     load_config,
+    make_a_share_sat_pos_key,
     now_bj,
     now_ny,
 )
@@ -634,13 +637,16 @@ def open_paper_position(
     portfolio: Dict[str, Any], acc_key: str, market: str, symbol: str,
     name: str, source_tag: str, sig: Dict[str, Any], cfg: Dict[str, Any],
     asset_type: str = "perp",
+    pos_key: Optional[str] = None,
+    tranche_id: Optional[str] = None,
 ) -> bool:
     acc = portfolio[acc_key]
-    if symbol in acc["positions"]:
+    store_key = str(pos_key or symbol)
+    if store_key in acc["positions"]:
         return False
 
     # 同一根信号 K 线去重（防止 30 分钟后或刚止损后按同一根旧 K 线重复建仓）
-    if portfolio.get("signal_history", {}).get(symbol) == sig["signal_bar_id"]:
+    if portfolio.get("signal_history", {}).get(store_key) == sig["signal_bar_id"]:
         return False
 
     if acc_key == "a_share":
@@ -670,8 +676,8 @@ def open_paper_position(
 
     now_ms = int(_time.time() * 1000)
     acc["cash"] = round(float(acc["cash"]) - sizing["margin_used"], 2)
-    acc["positions"][symbol] = {
-        "market": market, "name": name, "asset_type": asset_type,
+    pos_entry = {
+        "market": market, "symbol": symbol, "name": name, "asset_type": asset_type,
         "side": sig["side"], "entry_tag": sig["tag"],
         "entry_time": _now_bj().isoformat(), "last_checked_ts": now_ms, "stop_updated_ts": now_ms,
         "entry_price": price, "last_price": price,
@@ -680,7 +686,10 @@ def open_paper_position(
         "notional": sizing["notional"], "margin_used": sizing["margin_used"], "leverage": sizing["leverage"],
         "unrealized_pnl": 0.0, "entry_rr": round(sig["rr"], 2),
     }
-    portfolio.setdefault("signal_history", {})[symbol] = sig["signal_bar_id"]
+    if tranche_id:
+        pos_entry["tranche_id"] = str(tranche_id)
+    acc["positions"][store_key] = pos_entry
+    portfolio.setdefault("signal_history", {})[store_key] = sig["signal_bar_id"]
     # 立即落盘，防止后半段异常导致丢账重复开仓
     resolve("save_portfolio", save_portfolio)(portfolio)
 
@@ -1133,7 +1142,7 @@ def evaluate_a_share_market_gate_and_rs(
     return True, [(x[0], x[1], x[2]) for x in fetched]
 
 
-# ==================== v6 新增：A 股双桶日线动量轮动（50%核心ETF双周 + 50%卫星龙头月度·同行业限1） ====================
+# ==================== v6/v6.1 新增：A 股双桶日线动量轮动（50%核心ETF双周 + 50%卫星龙头月度·支持S0/S1双子桶错峰） ====================
 def _close_a_share_rotation_position(
     portfolio: Dict[str, Any],
     symbol: str,
@@ -1143,23 +1152,30 @@ def _close_a_share_rotation_position(
     closed_this_run: Set[str],
 ) -> bool:
     """
-    平掉单笔 A 股日线轮动持仓：
+    平掉单笔 A 股日线轮动持仓（兼容原 6 位代码键与错峰子桶键 A_SHARE:{code}:S0/S1）：
     - 严格遵守 A 股 T+1（非 T+0 ETF 买入当日不可卖出，标记 pending_rot_exit 顺延至次交易日执行）；
     - 精确扣除买入万2.5 + 个股卖出万7.5 / ETF卖出万2.5，落盘 trades_history.csv（exit_category="动量轮动换仓"）并微信推送。
     返回 True 表示已实际平仓，False 表示被 T+1 拦截或无效跳过。
     """
     acc = portfolio["a_share"]
-    pos = acc["positions"].get(symbol)
+    pos_key = str(symbol)
+    pos = acc["positions"].get(pos_key)
     if not pos or not math.isfinite(exit_price) or exit_price <= 0:
         return False
 
+    clean_code = extract_a_share_code(pos_key, pos)
+    tranche_id = str(pos.get("tranche_id") or "").strip().upper()
+    if not tranche_id and pos_key.upper().endswith((":S0", ":S1")):
+        tranche_id = pos_key.upper().rsplit(":", 1)[-1]
+    disp_code = f"{clean_code}·{tranche_id}" if tranche_id else clean_code
+
     now_dt = resolve("now_bj", now_bj)()
     entry_dt = _parse_dt_in_tz(pos.get("entry_time"), BJ_TZ) or now_dt
-    is_t0_etf = resolve("is_a_share_t0_etf", is_a_share_t0_etf)(symbol, str(pos.get("name", "")))
+    is_t0_etf = resolve("is_a_share_t0_etf", is_a_share_t0_etf)(clean_code, str(pos.get("name", "")))
     if (not is_t0_etf) and entry_dt.date() >= now_dt.date():
         pos["pending_rot_exit"] = reason
         resolve("save_portfolio", save_portfolio)(portfolio)
-        print(f"[A股动量轮动T+1拦截] {pos.get('name', symbol)} ({symbol}) 买入当日不可卖出，原因「{reason}」已标记顺延至次交易日执行。")
+        print(f"[A股动量轮动T+1拦截] {pos.get('name', clean_code)} ({disp_code}) 买入当日不可卖出，原因「{reason}」已标记顺延至次交易日执行。")
         return False
 
     entry_price = float(pos["entry_price"])
@@ -1169,14 +1185,15 @@ def _close_a_share_rotation_position(
     margin_used = float(pos["margin_used"])
     pnl_ratio = (exit_price - entry_price) / entry_price
     gross, fee, net, rom, unit = resolve("_calc_trade_pnl_and_fee", _calc_trade_pnl_and_fee)(
-        "a_share", symbol, pos, notional, margin_used, pnl_ratio, cfg
+        "a_share", clean_code, pos, notional, margin_used, pnl_ratio, cfg
     )
     hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
+    # trade_id 保留 pos_key（含 S0/S1 后缀），避免同日防守清仓同一只股票的两个子桶发生 CSV 去重碰撞
     row = {
-        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|arot",
+        "trade_id": f"{pos_key}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|arot",
         "close_time": now_dt.strftime("%Y-%m-%d %H:%M"),
         "market": "a_share",
-        "symbol": symbol,
+        "symbol": clean_code,
         "name": pos["name"],
         "side": "long",
         "entry_tag": pos.get("entry_tag", A_ROT_CORE_ENTRY),
@@ -1197,14 +1214,14 @@ def _close_a_share_rotation_position(
     }
     acc["cash"] = round(float(acc["cash"]) + margin_used + net, 2)
     acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net, 2)
-    del acc["positions"][symbol]
-    closed_this_run.add(symbol)
+    del acc["positions"][pos_key]
+    closed_this_run.add(pos_key)
     portfolio.setdefault("pending_trades", []).append(row)
     resolve("save_portfolio", save_portfolio)(portfolio)
     resolve("flush_pending_trades", flush_pending_trades)(portfolio)
     _fmt_price = resolve("fmt_price", fmt_price)
     resolve("send_wechat_push", send_wechat_push)(
-        f"【A股动量轮动平仓】{pos['name']} ({symbol})",
+        f"【A股动量轮动平仓】{pos['name']} ({disp_code})",
         [
             f"- **桶别**：{pos.get('entry_tag', 'A股日线动量轮动')}",
             f"- **原因**：{reason}",
@@ -1222,11 +1239,15 @@ def run_a_share_dual_daily_rotation(
     closed_this_run: Set[str],
 ) -> None:
     """
-    v6 A 股双桶日线动量轮动（50% 核心 ETF 双周轮动 + 50% 卫星龙头月度轮动·同行业限 1 只）：
+    v6/v6.1 A 股双桶日线动量轮动（50% 核心 ETF 双周轮动 + 50% 卫星龙头月度轮动·支持仅卫星 S0/S1 双子桶错峰）：
     - 始终刷新现有 A 股轮动持仓盯市浮盈浮亏（不走旧 60m 短线止损逻辑）；
-    - 仅在 A 股开仓窗口（09:45–14:45）执行 T+1 顺延平仓与双桶独立调仓检查；
-    - 两桶独立记录调仓日期（a_rot_etf_last_rebalance_date / a_rot_stock_last_rebalance_date）；
-    - 共用 510300 > EMA60 大盘防守门控，跌破则全仓退出两桶轮动持仓（严格 T+1，买入当日顺延次日清仓）。
+    - 仅在 A 股开仓窗口执行 T+1 顺延平仓与独立调仓检查；
+    - 开启 a_rot_sat_staggered_enabled 时，将 50% 卫星桶拆为 25% S0 + 25% S1（错开 a_rot_sat_tranche_offset_td=10 交易日），
+      使用唯一键 A_SHARE:{code}:S0 / A_SHARE:{code}:S1 避免同名龙头跨子桶覆盖，历史无后缀键自动归属 S0；
+    - S1 具备冷启动护栏（S0 首次激活或距 S0 不足 10 交易日时暂不激活 S1），避免上线首日同日满仓；
+    - 卫星子桶支持 100 股整数手下单与 1 手向上容差（a_rot_sat_lot_overrun_tolerance），超限或现金不足自动顺延下一候选龙头；
+    - 关闭 a_rot_sat_staggered_enabled 时，100% 退回原 v6 单卫星桶逻辑；
+    - 共用 510300 > EMA60 大盘防守门控，跌破则全仓退出核心与卫星全部子桶持仓（严格 T+1 与停牌顺延）。
     """
     _fetch_a_daily = resolve("_fetch_a_share_daily_for_rotation", _fetch_a_share_daily_for_rotation)
     _is_a_rot = resolve("is_a_share_rotation_position", is_a_share_rotation_position)
@@ -1261,41 +1282,48 @@ def run_a_share_dual_daily_rotation(
     sat_rebal_td = int(s.get("a_rot_sat_rebalance_trading_days", 20))
     sat_max_per_sector = int(s.get("a_rot_sat_max_per_sector", 1))
 
-    # 1) 刷新所有 A 股轮动持仓的盯市浮盈浮亏（保留本轮 K 线缓存避免重复请求）
+    sat_staggered = bool(s.get("a_rot_sat_staggered_enabled", False))
+    sat_tranche_offset_td = max(1, int(s.get("a_rot_sat_tranche_offset_td", 10)))
+    sat_lot_overrun_tol = max(1.0, float(s.get("a_rot_sat_lot_overrun_tolerance", 1.20)))
+
+    # 1) 刷新所有 A 股轮动持仓的盯市浮盈浮亏（按纯净 6 位代码缓存 K 线，避免 S0/S1 同股重复请求）
     kline_cache: Dict[str, Tuple[Optional[pd.DataFrame], Optional[float]]] = {}
 
     def _get_daily_and_px(code: str, asset_type: str) -> Tuple[Optional[pd.DataFrame], Optional[float]]:
-        if code not in kline_cache:
+        clean = extract_a_share_code(code)
+        if clean not in kline_cache:
             try:
-                kline_cache[code] = _fetch_a_daily(code, asset_type)
+                kline_cache[clean] = _fetch_a_daily(clean, asset_type)
             except Exception as exc:
-                print(f"[A股轮动拉取跳过] {code}: {exc}")
-                kline_cache[code] = (None, None)
+                print(f"[A股轮动拉取跳过] {clean}: {exc}")
+                kline_cache[clean] = (None, None)
             _time.sleep(0.15)
-        return kline_cache[code]
+        return kline_cache[clean]
 
-    def _try_exit_a_rot(sym: str, atype: str, reason: str) -> None:
-        pos = acc["positions"].get(sym)
+    def _try_exit_a_rot(pos_key: str, atype: str, reason: str) -> None:
+        pos = acc["positions"].get(pos_key)
         if not pos:
             return
-        _, px = _get_daily_and_px(sym, atype)
+        clean_code = extract_a_share_code(pos_key, pos)
+        _, px = _get_daily_and_px(clean_code, atype)
         if px is None or not math.isfinite(float(px)) or float(px) <= 0:
             # 停牌或当日行情缺失：严禁按陈旧 last_price 虚假平仓，保留 pending_rot_exit 待复牌/行情恢复后再结算
             if pos.get("pending_rot_exit") != reason:
                 pos["pending_rot_exit"] = reason
                 _save_pf(portfolio)
             print(
-                f"[A股动量轮动平仓顺延] {pos.get('name', sym)} ({sym}) 停牌或行情缺失，"
+                f"[A股动量轮动平仓顺延] {pos.get('name', clean_code)} ({pos_key}) 停牌或行情缺失，"
                 f"保留 pending_rot_exit=「{reason}」待复牌/行情恢复后执行。"
             )
             return
-        _close_a_rot(portfolio, sym, float(px), reason, cfg, closed_this_run)
+        _close_a_rot(portfolio, pos_key, float(px), reason, cfg, closed_this_run)
 
-    rot_open_syms = [sym for sym, p in acc["positions"].items() if _is_a_rot(p)]
-    for sym in rot_open_syms:
-        pos = acc["positions"][sym]
-        atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
-        _, px = _get_daily_and_px(sym, atype)
+    rot_open_keys = [pk for pk, p in acc["positions"].items() if _is_a_rot(p)]
+    for pk in rot_open_keys:
+        pos = acc["positions"][pk]
+        clean_code = extract_a_share_code(pk, pos)
+        atype = str(pos.get("asset_type") or ("etf" if clean_code.startswith(("5", "1")) else "stock"))
+        _, px = _get_daily_and_px(clean_code, atype)
         if px is not None and math.isfinite(float(px)) and float(px) > 0:
             px_val = float(px)
             pos["last_price"] = round(px_val, 6)
@@ -1308,19 +1336,19 @@ def run_a_share_dual_daily_rotation(
         return
 
     # 2) 优先清算上一交易日因 T+1 或停牌/行情缺失顺延的待平仓轮动持仓
-    for sym in list(rot_open_syms):
-        pos = acc["positions"].get(sym)
+    for pk in list(rot_open_keys):
+        pos = acc["positions"].get(pk)
         if not pos or not pos.get("pending_rot_exit"):
             continue
-        atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
-        _try_exit_a_rot(sym, atype, str(pos["pending_rot_exit"]))
+        clean_code = extract_a_share_code(pk, pos)
+        atype = str(pos.get("asset_type") or ("etf" if clean_code.startswith(("5", "1")) else "stock"))
+        _try_exit_a_rot(pk, atype, str(pos["pending_rot_exit"]))
 
-    # 3) 检查核心桶（10d）与卫星桶（20d）各自的独立调仓周期
+    # 3) 检查核心桶（10d）与卫星桶（单桶 20d 或 S0/S1 双子桶 20d 错开 10d）各自的独立调仓周期
     dt_bj_now = _now_bj()
     today_bj_str = dt_bj_now.date().isoformat()
 
-    def _is_bucket_due(date_key: str, rebal_td: int, label: str) -> bool:
-        last_str = portfolio.get(date_key)
+    def _is_date_due(last_str: Optional[str], rebal_td: int, label: str) -> bool:
         if not last_str:
             return True
         last_dt = _parse_dt_in_tz(last_str, BJ_TZ)
@@ -1332,13 +1360,59 @@ def run_a_share_dual_daily_rotation(
             return False
         return True
 
-    core_due = _is_bucket_due("a_rot_etf_last_rebalance_date", core_rebal_td, "核心ETF桶")
-    sat_due = _is_bucket_due("a_rot_stock_last_rebalance_date", sat_rebal_td, "卫星龙头桶")
-    if not core_due and not sat_due:
-        return
+    core_due = _is_date_due(portfolio.get("a_rot_etf_last_rebalance_date"), core_rebal_td, "核心ETF桶")
+
+    sat_due = False
+    sat_s0_due = False
+    sat_s1_due = False
+
+    if not sat_staggered:
+        sat_due = _is_date_due(portfolio.get("a_rot_stock_last_rebalance_date"), sat_rebal_td, "卫星龙头桶")
+        if not core_due and not sat_due:
+            return
+        print(f"[A股双桶轮动] 触发调仓评估（核心ETF到期={core_due}｜卫星龙头到期={sat_due}）...")
+    else:
+        s0_last = str(
+            portfolio.get("a_rot_stock_s0_last_rebalance_date")
+            or portfolio.get("a_rot_stock_last_rebalance_date")
+            or ""
+        ).strip()
+        s1_last = str(portfolio.get("a_rot_stock_s1_last_rebalance_date") or "").strip()
+        sat_s0_due = _is_date_due(s0_last or None, sat_rebal_td, "卫星龙头桶[S0]")
+
+        if s1_last:
+            sat_s1_due = _is_date_due(s1_last, sat_rebal_td, "卫星龙头桶[S1]")
+        else:
+            # 冷启动护栏：S1 尚未首次激活时，若 S0 刚在本轮启动/调仓或距 S0 上次调仓不足 offset_td，本轮暂不激活 S1
+            if sat_s0_due or not s0_last:
+                sat_s1_due = False
+                print(
+                    f"[A股双桶轮动] 卫星龙头桶[S1]冷启动错峰保护：S0 本轮首次/到期调仓，"
+                    f"S1 延后至满 {sat_tranche_offset_td} 个交易日后再激活。"
+                )
+            else:
+                s0_dt = _parse_dt_in_tz(s0_last, BJ_TZ)
+                td_since_s0 = _count_td(s0_dt, dt_bj_now, market="a_share") if s0_dt else 0
+                if td_since_s0 < sat_tranche_offset_td:
+                    sat_s1_due = False
+                    print(
+                        f"[A股双桶轮动] 卫星龙头桶[S1]冷启动错峰保护：距 S0 上次调仓({s0_last})仅 "
+                        f"{td_since_s0}/{sat_tranche_offset_td} 个交易日，暂不激活。"
+                    )
+                else:
+                    sat_s1_due = True
+                    print(
+                        f"[A股双桶轮动] 卫星龙头桶[S1]距 S0({s0_last})已满 "
+                        f"{td_since_s0}/{sat_tranche_offset_td} 个交易日，触发首次错峰激活！"
+                    )
+
+        if not core_due and not sat_s0_due and not sat_s1_due:
+            return
+        print(
+            f"[A股双桶轮动] 触发调仓评估（核心ETF到期={core_due}｜卫星S0到期={sat_s0_due}｜卫星S1到期={sat_s1_due}）..."
+        )
 
     # 4) 共用大盘防守门控：510300 > EMA60
-    print(f"[A股双桶轮动] 触发调仓评估（核心ETF到期={core_due}｜卫星龙头到期={sat_due}）...")
     df_bench, _ = _get_daily_and_px(bench_code, "etf")
     if df_bench is None or len(df_bench) < bench_ema_len + 2:
         print(f"[A股双桶轮动告警] 无法获取完整基准 {bench_code} 日线（需 >= {bench_ema_len + 2} 根），本轮跳过调仓（Fail-Safe）。")
@@ -1391,45 +1465,120 @@ def run_a_share_dual_daily_rotation(
                     scored.append((item, float(live_px), score))
         return scored
 
+    def _select_sat_tranche_targets(
+        ranked_scored: List[Tuple[Dict[str, str], float, float]],
+        held_codes: Set[str],
+        slot_cap: float,
+        tranche_id: str,
+    ) -> List[Tuple[Dict[str, str], float, float]]:
+        """在单个卫星子桶内按动量排序选股：同行业限 1，且对未持有的高价股前置检验 1 手容差上限并自动顺延。"""
+        max_lot_cost = slot_cap * sat_lot_overrun_tol
+        picked: List[Tuple[Dict[str, str], float, float]] = []
+        sector_counts: Dict[str, int] = {}
+        for item, live_px, score in ranked_scored:
+            code = str(item["code"])
+            name = str(item.get("name") or code)
+            sector = str(item.get("sector") or "").strip()
+            if sat_max_per_sector > 0 and sector and sector_counts.get(sector, 0) >= sat_max_per_sector:
+                continue
+            if code not in held_codes:
+                one_lot = float(live_px) * 100.0
+                if one_lot > max_lot_cost:
+                    print(
+                        f"[A股双桶轮动·{tranche_id}高价股顺延] {name}({code}) 1手金额 {one_lot:,.0f} 元 "
+                        f"超过单槽容差上限 {max_lot_cost:,.0f} 元（单槽 {slot_cap:,.0f} × {sat_lot_overrun_tol:.2f}），自动顺延下一候选。"
+                    )
+                    continue
+            picked.append((item, live_px, score))
+            if sector:
+                sector_counts[sector] = sector_counts.get(sector, 0) + 1
+            if len(picked) >= sat_top_k:
+                break
+        return picked
+
+    core_open_now = [pk for pk, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_CORE_SOURCE]
+    sat_open_now = [pk for pk, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_SAT_SOURCE]
+    sat_open_by_tranche: Dict[str, List[str]] = {"S0": [], "S1": []}
+    for pk in sat_open_now:
+        tid = get_a_share_sat_tranche_id(pk, acc["positions"][pk])
+        sat_open_by_tranche[tid].append(pk)
+
     core_targets: List[Tuple[Dict[str, str], float, float]] = []
     sat_targets: List[Tuple[Dict[str, str], float, float]] = []
+    sat_scored_sorted: List[Tuple[Dict[str, str], float, float]] = []
+    sat_tranche_targets: Dict[str, List[Tuple[Dict[str, str], float, float]]] = {"S0": [], "S1": []}
+
     if bench_healthy:
         if core_due:
             core_targets = _select_top_k(_score_pool(core_pool), core_top_k, max_per_sector=None)
-        if sat_due:
-            sat_targets = _select_top_k(_score_pool(sat_pool), sat_top_k, max_per_sector=sat_max_per_sector)
+        if not sat_staggered:
+            if sat_due:
+                sat_targets = _select_top_k(_score_pool(sat_pool), sat_top_k, max_per_sector=sat_max_per_sector)
+        elif sat_s0_due or sat_s1_due:
+            sat_scored_sorted = sorted(
+                _score_pool(sat_pool),
+                key=lambda x: (-float(x[2]), str(x[0]["code"])),
+            )
+            tranche_weight = sat_weight * 0.5
+            est_slot_cap = (_calc_eq(acc) * tranche_weight) / float(max(sat_top_k, 1))
+            for tid, is_due in (("S0", sat_s0_due), ("S1", sat_s1_due)):
+                if not is_due:
+                    continue
+                held_codes = {
+                    extract_a_share_code(pk, acc["positions"][pk])
+                    for pk in sat_open_by_tranche[tid]
+                    if pk in acc["positions"]
+                }
+                sat_tranche_targets[tid] = _select_sat_tranche_targets(
+                    sat_scored_sorted, held_codes, est_slot_cap, tid
+                )
 
-    # 5) 先统一执行卖出（释放现金）：若 510300 <= EMA60，两桶全部退出防守（严格 T+1，停牌/缺价自动顺延）
-    core_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_CORE_SOURCE]
-    sat_open_now = [sym for sym, p in acc["positions"].items() if str(p.get("source_tag") or "") == A_ROT_SAT_SOURCE]
-
+    # 5) 先统一执行卖出（释放现金）：若 510300 <= EMA60，核心与卫星全部子桶统一退出防守（严格 T+1，停牌/缺价自动顺延）
     if not bench_healthy:
         def_reason = f"510300跌破EMA{bench_ema_len}触发空仓防守"
-        for sym in list(core_open_now) + list(sat_open_now):
-            pos = acc["positions"].get(sym)
+        for pk in list(core_open_now) + list(sat_open_now):
+            pos = acc["positions"].get(pk)
             if not pos:
                 continue
-            atype = str(pos.get("asset_type") or ("etf" if sym.startswith(("5", "1")) else "stock"))
-            _try_exit_a_rot(sym, atype, def_reason)
+            clean_code = extract_a_share_code(pk, pos)
+            atype = str(pos.get("asset_type") or ("etf" if clean_code.startswith(("5", "1")) else "stock"))
+            _try_exit_a_rot(pk, atype, def_reason)
     else:
         if core_due:
             core_target_codes = {str(x[0]["code"]) for x in core_targets}
-            for sym in list(core_open_now):
-                if sym not in core_target_codes:
-                    if sym in failed_a_codes:
-                        print(f"[A股双桶轮动只读保护] 核心ETF {sym} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+            for pk in list(core_open_now):
+                clean_code = extract_a_share_code(pk, acc["positions"].get(pk))
+                if clean_code not in core_target_codes:
+                    if clean_code in failed_a_codes:
+                        print(f"[A股双桶轮动只读保护] 核心ETF {clean_code} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
                         continue
-                    _try_exit_a_rot(sym, "etf", f"核心ETF双周轮动跌出Top{core_top_k}")
-        if sat_due:
-            sat_target_codes = {str(x[0]["code"]) for x in sat_targets}
-            for sym in list(sat_open_now):
-                if sym not in sat_target_codes:
-                    if sym in failed_a_codes:
-                        print(f"[A股双桶轮动只读保护] 卫星龙头 {sym} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+                    _try_exit_a_rot(pk, "etf", f"核心ETF双周轮动跌出Top{core_top_k}")
+        if not sat_staggered:
+            if sat_due:
+                sat_target_codes = {str(x[0]["code"]) for x in sat_targets}
+                for pk in list(sat_open_now):
+                    clean_code = extract_a_share_code(pk, acc["positions"].get(pk))
+                    if clean_code not in sat_target_codes:
+                        if clean_code in failed_a_codes:
+                            print(f"[A股双桶轮动只读保护] 卫星龙头 {clean_code} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+                            continue
+                        _try_exit_a_rot(pk, "stock", f"卫星龙头月度轮动跌出Top{sat_top_k}")
+        else:
+            for tid, is_due in (("S0", sat_s0_due), ("S1", sat_s1_due)):
+                if not is_due:
+                    continue
+                target_codes = {str(x[0]["code"]) for x in sat_tranche_targets[tid]}
+                for pk in list(sat_open_by_tranche[tid]):
+                    if pk not in acc["positions"]:
                         continue
-                    _try_exit_a_rot(sym, "stock", f"卫星龙头月度轮动跌出Top{sat_top_k}")
+                    clean_code = extract_a_share_code(pk, acc["positions"].get(pk))
+                    if clean_code not in target_codes:
+                        if clean_code in failed_a_codes:
+                            print(f"[A股双桶轮动只读保护] 卫星龙头[{tid}] {clean_code} 本轮抓数失败，大盘健康期间保留持仓，不写入待卖。")
+                            continue
+                        _try_exit_a_rot(pk, "stock", f"卫星龙头月度轮动[{tid}]跌出Top{sat_top_k}")
 
-    # 6) 建仓新入选标的（按 50% 核心桶 + 50% 卫星桶各自预算等权分配）
+    # 6) 建仓新入选标的
     def _open_bucket_targets(
         targets: List[Tuple[Dict[str, str], float, float]],
         bucket_weight: float,
@@ -1505,22 +1654,176 @@ def run_a_share_dual_daily_rotation(
             )
             rem = max(rem - 1, 1)
 
+    def _open_sat_tranche_targets(
+        tranche_id: str,
+        ranked_scored: List[Tuple[Dict[str, str], float, float]],
+        tranche_weight: float,
+    ) -> List[str]:
+        """在指定卫星子桶（S0 / S1）内建仓：100 股整数手 + 单手超容差/现金不足自动顺延下一候选龙头。"""
+        tranche_positions = [
+            (pk, p)
+            for pk, p in acc["positions"].items()
+            if str(p.get("source_tag") or "") == A_ROT_SAT_SOURCE
+            and get_a_share_sat_tranche_id(pk, p) == tranche_id
+        ]
+        held_codes: Set[str] = {extract_a_share_code(pk, p) for pk, p in tranche_positions}
+        sector_counts: Dict[str, int] = {}
+        for _, p in tranche_positions:
+            sec = str(p.get("sector") or "").strip()
+            if sec:
+                sector_counts[sec] = sector_counts.get(sec, 0) + 1
+        open_count = len(tranche_positions)
+        if open_count >= sat_top_k:
+            return []
+
+        total_eq = _calc_eq(acc)
+        tranche_target_cap = total_eq * tranche_weight
+        curr_tranche_val = sum(
+            float(p["margin_used"]) + float(p.get("unrealized_pnl", 0.0))
+            for _, p in tranche_positions
+        )
+        bucket_room = max(0.0, tranche_target_cap - curr_tranche_val)
+        slot_cap = tranche_target_cap / float(max(sat_top_k, 1))
+        max_lot_cost = slot_cap * sat_lot_overrun_tol
+        entry_tag = f"卫星龙头月度轮动[{tranche_id}]"
+        opened_labels: List[str] = []
+
+        for item, live_px, score in ranked_scored:
+            if open_count >= sat_top_k:
+                break
+            if not math.isfinite(live_px) or live_px <= 0:
+                continue
+            code = str(item["code"])
+            name = str(item.get("name") or code)
+            sector = str(item.get("sector") or "").strip()
+            pos_key = make_a_share_sat_pos_key(code, tranche_id)
+            if code in held_codes or pos_key in acc["positions"] or pos_key in closed_this_run:
+                continue
+            if sat_max_per_sector > 0 and sector and sector_counts.get(sector, 0) >= sat_max_per_sector:
+                continue
+
+            one_lot = float(live_px) * 100.0
+            max_cash = float(acc["cash"]) * 0.99
+            if one_lot > max_lot_cost:
+                print(
+                    f"[A股双桶轮动·{tranche_id}跳过] {name}({code}) 1手金额 {one_lot:,.0f} 元 "
+                    f"超单槽容差上限 {max_lot_cost:,.0f} 元，顺延下一候选。"
+                )
+                continue
+            if one_lot > max_cash:
+                print(
+                    f"[A股双桶轮动·{tranche_id}跳过] {name}({code}) 可用现金 {max_cash:,.0f} 元 "
+                    f"不足购买 1 手（{one_lot:,.0f} 元），顺延下一候选。"
+                )
+                continue
+
+            rem_slots = max(sat_top_k - open_count, 1)
+            slot_budget = min(slot_cap, bucket_room / float(rem_slots), max_cash)
+            raw_lots = int(math.floor(slot_budget / one_lot))
+            if raw_lots >= 1:
+                lots = raw_lots
+            elif one_lot <= max_lot_cost and one_lot <= max_cash and one_lot <= (bucket_room / float(rem_slots)) * sat_lot_overrun_tol:
+                lots = 1
+            else:
+                print(
+                    f"[A股双桶轮动·{tranche_id}跳过] {name}({code}) 子桶余量不足 1 手"
+                    f"（room={bucket_room:,.0f}, 1手={one_lot:,.0f}），顺延下一候选。"
+                )
+                continue
+
+            shares = lots * 100
+            notional = round(shares * float(live_px), 2)
+            if notional < 3000.0:
+                print(f"[A股双桶轮动·{tranche_id}跳过] {name}({code}) 买入金额过小（notional={notional:.0f}），顺延下一候选。")
+                continue
+
+            acc["cash"] = round(float(acc["cash"]) - notional, 2)
+            bucket_room = max(0.0, bucket_room - notional)
+            now_iso = _now_bj().isoformat(timespec="seconds")
+            acc["positions"][pos_key] = {
+                "market": "a_share",
+                "symbol": code,
+                "tranche_id": tranche_id,
+                "shares": shares,
+                "name": name,
+                "asset_type": str(item.get("asset_type") or "stock"),
+                "sector": sector,
+                "side": "long",
+                "entry_tag": entry_tag,
+                "source_tag": A_ROT_SAT_SOURCE,
+                "entry_time": now_iso,
+                "entry_price": round(live_px, 6),
+                "last_price": round(live_px, 6),
+                "init_stop": round(live_px * 0.85, 6),
+                "trail_stop": round(live_px * 0.85, 6),
+                "init_risk": round(live_px * 0.15, 6),
+                "extreme_price": round(live_px, 6),
+                "adverse_price": round(live_px, 6),
+                "be_moved": False,
+                "partial_tp_done": False,
+                "step_lock_level": 0,
+                "leverage": 1.0,
+                "notional": notional,
+                "margin_used": notional,
+                "unrealized_pnl": 0.0,
+                "entry_rr": f"Score:{score:.1f}",
+                "last_checked_ts": int(_time.time() * 1000),
+            }
+            held_codes.add(code)
+            if sector:
+                sector_counts[sector] = sector_counts.get(sector, 0) + 1
+            open_count += 1
+            opened_labels.append(f"{name}({sector})")
+            _save_pf(portfolio)
+            _send_push(
+                f"【A股动量轮动建仓】{name} ({code}·{tranche_id})",
+                [
+                    f"- **策略桶**：{entry_tag}（行业 `{sector or '宽基'}`，动量得分 `{score:.2f}`，510300 > EMA{bench_ema_len}）",
+                    f"- **成交参考价**：`{_fmt_price(live_px)}`｜**买入数量**：`{shares} 股`（`{lots}` 手）｜**买入金额**：`{notional:,.0f} 元`（占比 `{notional / max(total_eq, 1e-9) * 100:.1f}%`）",
+                ],
+                portfolio=portfolio,
+            )
+        return opened_labels
+
     if bench_healthy:
         if core_due:
             _open_bucket_targets(core_targets, core_weight, core_top_k, A_ROT_CORE_SOURCE, A_ROT_CORE_ENTRY)
-        if sat_due:
-            _open_bucket_targets(sat_targets, sat_weight, sat_top_k, A_ROT_SAT_SOURCE, A_ROT_SAT_ENTRY)
+        if not sat_staggered:
+            if sat_due:
+                _open_bucket_targets(sat_targets, sat_weight, sat_top_k, A_ROT_SAT_SOURCE, A_ROT_SAT_ENTRY)
+        else:
+            tranche_weight = sat_weight * 0.5
+            if sat_s0_due:
+                _open_sat_tranche_targets("S0", sat_scored_sorted, tranche_weight)
+            if sat_s1_due:
+                _open_sat_tranche_targets("S1", sat_scored_sorted, tranche_weight)
 
     if core_due:
         portfolio["a_rot_etf_last_rebalance_date"] = today_bj_str
-    if sat_due:
-        portfolio["a_rot_stock_last_rebalance_date"] = today_bj_str
+    if not sat_staggered:
+        if sat_due:
+            portfolio["a_rot_stock_last_rebalance_date"] = today_bj_str
+    else:
+        if sat_s0_due:
+            portfolio["a_rot_stock_last_rebalance_date"] = today_bj_str
+            portfolio["a_rot_stock_s0_last_rebalance_date"] = today_bj_str
+        if sat_s1_due:
+            portfolio["a_rot_stock_s1_last_rebalance_date"] = today_bj_str
     _save_pf(portfolio)
-    sat_labels = [f"{x[0]['name']}({x[0].get('sector', '')})" for x in sat_targets]
-    print(
-        f"[A股双桶轮动] 本轮调仓完成｜核心ETF目标：{[x[0]['name'] for x in core_targets]}｜"
-        f"卫星龙头目标：{sat_labels}"
-    )
+
+    if not sat_staggered:
+        sat_labels = [f"{x[0]['name']}({x[0].get('sector', '')})" for x in sat_targets]
+        print(
+            f"[A股双桶轮动] 本轮调仓完成｜核心ETF目标：{[x[0]['name'] for x in core_targets]}｜"
+            f"卫星龙头目标：{sat_labels}"
+        )
+    else:
+        s0_labels = [f"{x[0]['name']}({x[0].get('sector', '')})" for x in sat_tranche_targets["S0"]]
+        s1_labels = [f"{x[0]['name']}({x[0].get('sector', '')})" for x in sat_tranche_targets["S1"]]
+        print(
+            f"[A股双桶轮动] 本轮调仓完成｜核心ETF目标：{[x[0]['name'] for x in core_targets]}｜"
+            f"卫星S0目标：{s0_labels}｜卫星S1目标：{s1_labels}"
+        )
 
 
 def main() -> None:
