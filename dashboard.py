@@ -894,6 +894,22 @@ def _collect_open_positions(
                         tranche_id = "S1"
                     elif "[S0]" in etag_u:
                         tranche_id = "S0"
+            elif mkt == "okx_us_stock" or str(pos_key).startswith("US:"):
+                if raw_sym and not raw_sym.startswith("US:"):
+                    sym = raw_sym
+                elif str(pos_key).startswith("US:") and len(str(pos_key).split(":")) >= 2:
+                    sym = str(pos_key).split(":")[1].strip()
+                else:
+                    sym = str(pos_key)
+                tranche_id = str(pos.get("tranche_id") or "").strip().upper()
+                if not tranche_id and str(pos_key).upper().endswith((":U0", ":U1")):
+                    tranche_id = str(pos_key).upper().rsplit(":", 1)[-1]
+                if not tranche_id:
+                    etag_u = str(pos.get("entry_tag") or "").upper()
+                    if "[U1]" in etag_u:
+                        tranche_id = "U1"
+                    elif "[U0]" in etag_u:
+                        tranche_id = "U0"
             else:
                 sym = str(pos_key)
                 tranche_id = ""
@@ -931,8 +947,8 @@ def _collect_open_positions(
             elif source_tag == "US-D4-MomRot" or "动量轮动" in entry_tag:
                 is_rotation = True
                 rotation_type = "us_mom_rot"
-                rotation_badge = "双周轮动"
-                rotation_rule = "双周轮动(SPY>EMA60)"
+                rotation_badge = f"双周错峰[{tranche_id}]" if tranche_id else "双周轮动"
+                rotation_rule = f"双周错峰[{tranche_id}](SPY>EMA60)" if tranche_id else "双周轮动(SPY>EMA60)"
             else:
                 is_rotation = False
                 rotation_type = ""
@@ -2150,6 +2166,75 @@ def _build_sat_s1_rebalance_progress(
     }
 
 
+def _build_us_u1_rebalance_progress(
+    u0_last: str,
+    u1_last: str,
+    us_interval_td: int,
+    offset_td: int,
+    now_dt: datetime,
+) -> Dict[str, Any]:
+    """构建美股 U1 槽位调仓进度：已激活走正常 10d 周期，未激活展示冷启动错峰倒计时。"""
+    clean_u1 = str(u1_last or "").strip()[:10]
+    if clean_u1:
+        return _build_rebalance_progress("美股槽位[U1]", clean_u1, us_interval_td, now_dt, "okx_us_stock")
+
+    offset = max(1, int(offset_td))
+    clean_u0 = str(u0_last or "").strip()[:10]
+    if not clean_u0:
+        return {
+            "label": "美股槽位[U1]",
+            "last_date": "",
+            "interval_td": us_interval_td,
+            "elapsed_td": 0,
+            "remaining_td": offset,
+            "progress_pct": 0.0,
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 · 待 U0 满 {offset} 交易日后激活",
+        }
+    try:
+        u0_dt = datetime.strptime(clean_u0, "%Y-%m-%d").replace(tzinfo=NY_TZ)
+    except ValueError:
+        u0_dt = None
+    if u0_dt is None:
+        return {
+            "label": "美股槽位[U1]",
+            "last_date": "",
+            "interval_td": us_interval_td,
+            "elapsed_td": 0,
+            "remaining_td": offset,
+            "progress_pct": 0.0,
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 · 待 U0 满 {offset} 交易日后激活",
+        }
+    elapsed = _count_trading_days(u0_dt, now_dt.astimezone(NY_TZ), market="okx_us_stock")
+    if elapsed < offset:
+        rem = offset - elapsed
+        return {
+            "label": "美股槽位[U1]",
+            "last_date": "",
+            "interval_td": offset,
+            "elapsed_td": elapsed,
+            "remaining_td": rem,
+            "progress_pct": round(min(100.0, elapsed / offset * 100.0), 1),
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 {elapsed}/{offset} 日 · 余 {rem} 日激活",
+        }
+    return {
+        "label": "美股槽位[U1]",
+        "last_date": "",
+        "interval_td": offset,
+        "elapsed_td": elapsed,
+        "remaining_td": 0,
+        "progress_pct": 100.0,
+        "due_now": True,
+        "state": "due",
+        "status_text": f"冷启动满 {elapsed}/{offset} 日 · 本轮可首次激活",
+    }
+
+
 def build_strategy_status(
     portfolio: Dict[str, Any],
     positions: List[Dict[str, Any]],
@@ -2162,6 +2247,8 @@ def build_strategy_status(
     us_interval = int(_safe_float(s.get("us_rot_rebalance_trading_days"), 10))
     us_top_k = int(_safe_float(s.get("us_rot_top_k"), 3))
     us_lev = _safe_float(s.get("us_rot_leverage"), 1.0)
+    us_staggered = bool(s.get("us_rot_staggered_enabled", False))
+    us_offset_td = max(1, int(_safe_float(s.get("us_rot_tranche_offset_td"), 5)))
     a_core_w = round(_safe_float(s.get("a_rot_core_weight"), 0.5) * 100.0)
     a_sat_w = round(_safe_float(s.get("a_rot_sat_weight"), 0.5) * 100.0)
     a_core_k = int(_safe_float(s.get("a_rot_core_top_k"), 3))
@@ -2177,12 +2264,17 @@ def build_strategy_status(
     okx_max_lev = int(_safe_float((cfg.get("accounts") or {}).get("okx", {}).get("max_leverage"), 3))
 
     us_last = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
+    us_u0_last = str(portfolio.get("us_rot_u0_last_rebalance_date") or us_last).strip()
+    us_u1_last = str(portfolio.get("us_rot_u1_last_rebalance_date") or "").strip()
     a_etf_last = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
     a_sat_last = str(portfolio.get("a_rot_stock_last_rebalance_date") or "").strip()
     a_sat_s0_last = str(portfolio.get("a_rot_stock_s0_last_rebalance_date") or a_sat_last).strip()
     a_sat_s1_last = str(portfolio.get("a_rot_stock_s1_last_rebalance_date") or "").strip()
 
-    us_open = sum(1 for p in positions if p["market"] == "okx_us_stock")
+    us_positions = [p for p in positions if p["market"] == "okx_us_stock"]
+    us_open = len(us_positions)
+    us_u1_open = sum(1 for p in us_positions if str(p.get("tranche_id") or "").upper() == "U1")
+    us_u0_open = us_open - us_u1_open
     a_open = sum(1 for p in positions if p["market"] == "a_share")
     a_core_open = sum(1 for p in positions if p.get("rotation_type") == "a_core_etf")
     a_sat_positions = [p for p in positions if p.get("rotation_type") == "a_sat_stock"]
@@ -2190,6 +2282,19 @@ def build_strategy_status(
     a_sat_s1_open = sum(1 for p in a_sat_positions if str(p.get("tranche_id") or "").upper() == "S1")
     a_sat_s0_open = a_sat_open - a_sat_s1_open
     crypto_open = sum(1 for p in positions if p["market"] == "okx_crypto")
+
+    if us_staggered:
+        us_arch_badge = f"双槽位错峰（50%×2）{us_lev:g}x"
+        us_subtitle = (
+            f"U0/U1 错峰 {us_offset_td} 交易日 · 单槽 Top {us_top_k} 风险调整动量 · "
+            f"{us_lev:g}x 无杠杆 · SPY>EMA60 门控"
+        )
+    else:
+        us_arch_badge = f"双周轮动 {us_lev:g}x"
+        us_subtitle = f"Top {us_top_k} 风险调整动量 · {us_lev:g}x 无杠杆 · SPY>EMA60 门控"
+
+    rebal_us_u0 = _build_rebalance_progress("美股槽位[U0]", us_u0_last, us_interval, now_dt, "okx_us_stock")
+    rebal_us_u1 = _build_us_u1_rebalance_progress(us_u0_last, us_u1_last, us_interval, us_offset_td, now_dt)
 
     half_sat_w = a_sat_w / 2.0
     half_sat_str = f"{half_sat_w:g}%"
@@ -2209,13 +2314,19 @@ def build_strategy_status(
     return {
         "us_stock": {
             "title": "美股 · 双周动量轮动",
-            "arch_badge": f"双周轮动 {us_lev:g}x",
-            "subtitle": f"Top {us_top_k} 风险调整动量 · {us_lev:g}x 无杠杆 · SPY>EMA60 门控",
+            "arch_badge": us_arch_badge,
+            "subtitle": us_subtitle,
             "leverage": us_lev,
             "top_k": us_top_k,
+            "staggered_enabled": us_staggered,
+            "tranche_offset_td": us_offset_td,
             "open_positions": us_open,
+            "u0_open_positions": us_u0_open,
+            "u1_open_positions": us_u1_open,
             "macro_gate": macro_gates.get("spy") or _degraded_macro_gate("SPY", "标普500 ETF", "SPY > EMA60", 60),
             "rebalance": _build_rebalance_progress("美股双周轮动", us_last, us_interval, now_dt, "okx_us_stock"),
+            "rebalance_u0": rebal_us_u0,
+            "rebalance_u1": rebal_us_u1,
         },
         "a_share": {
             "title": "A 股 · 双桶日线轮动",
@@ -2319,6 +2430,8 @@ def build_dashboard_payload(
     )
     updated_dt = _parse_dt(portfolio.get("updated_at")) or _now_bj()
     us_rot_last_rebal = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
+    us_rot_u0_last_rebal = str(portfolio.get("us_rot_u0_last_rebalance_date") or us_rot_last_rebal).strip()
+    us_rot_u1_last_rebal = str(portfolio.get("us_rot_u1_last_rebalance_date") or "").strip()
     a_rot_etf_last_rebal = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
     a_rot_stock_last_rebal = str(portfolio.get("a_rot_stock_last_rebalance_date") or "").strip()
     a_rot_stock_s0_last_rebal = str(portfolio.get("a_rot_stock_s0_last_rebalance_date") or a_rot_stock_last_rebal).strip()
@@ -2340,6 +2453,8 @@ def build_dashboard_payload(
         "updated_at": updated_dt.strftime("%Y-%m-%d %H:%M:%S CST"),
         "created_at": str(portfolio.get("created_at") or ""),
         "us_rot_last_rebalance_date": us_rot_last_rebal,
+        "us_rot_u0_last_rebalance_date": us_rot_u0_last_rebal,
+        "us_rot_u1_last_rebalance_date": us_rot_u1_last_rebal,
         "a_rot_etf_last_rebalance_date": a_rot_etf_last_rebal,
         "a_rot_stock_last_rebalance_date": a_rot_stock_last_rebal,
         "a_rot_stock_s0_last_rebalance_date": a_rot_stock_s0_last_rebal,
@@ -2371,6 +2486,8 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     positions = payload["positions"]
     trades = payload["trades"]
     us_rot_date = payload.get("us_rot_last_rebalance_date") or "尚未调仓"
+    us_rot_u1_date = payload.get("us_rot_u1_last_rebalance_date") or ""
+    us_rot_display = f"U0 `{us_rot_date}` / U1 `{us_rot_u1_date}`" if us_rot_u1_date else f"**`{us_rot_date}`**"
     a_etf_date = payload.get("a_rot_etf_last_rebalance_date") or "尚未调仓"
     a_stk_date = payload.get("a_rot_stock_last_rebalance_date") or "尚未调仓"
     a_stk_s1_date = payload.get("a_rot_stock_s1_last_rebalance_date") or ""
@@ -2378,7 +2495,7 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
 
     lines: List[str] = [
         (
-            f"> 最后同步：**{payload['updated_at']}** ｜ 美股轮动调仓：**`{us_rot_date}`** ｜ "
+            f"> 最后同步：**{payload['updated_at']}** ｜ 美股轮动调仓：{us_rot_display} ｜ "
             f"A股双桶调仓：核心ETF **`{a_etf_date}`** / 卫星龙头 {a_stk_display} ｜ "
             f"[打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)"
         ),

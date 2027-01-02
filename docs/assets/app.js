@@ -87,6 +87,10 @@ function rebalProgressHtml(rebal, fillCls = '') {
 
 function buildFallbackStrategyStatus(d) {
   const pos = d.positions || [];
+  const usPos = pos.filter(p => p.market === 'okx_us_stock');
+  const usU0Date = d.us_rot_u0_last_rebalance_date || d.us_rot_last_rebalance_date || '';
+  const usU1Date = d.us_rot_u1_last_rebalance_date || '';
+  const usStaggered = Boolean(usU1Date || usPos.some(p => p.tranche_id === 'U0' || p.tranche_id === 'U1'));
   const satPos = pos.filter(p => p.rotation_type === 'a_sat_stock');
   const satS0Date = d.a_rot_stock_s0_last_rebalance_date || d.a_rot_stock_last_rebalance_date || '';
   const satS1Date = d.a_rot_stock_s1_last_rebalance_date || '';
@@ -94,10 +98,16 @@ function buildFallbackStrategyStatus(d) {
   return {
     us_stock: {
       title: '美股 · 双周动量轮动',
-      arch_badge: '双周轮动 1x',
-      subtitle: 'Top 3 风险调整动量 · 1x 无杠杆 · SPY>EMA60 门控',
+      arch_badge: usStaggered ? '双槽位错峰（50%×2）1x' : '双周轮动 1x',
+      subtitle: usStaggered
+        ? 'U0/U1 错峰 5 交易日 · 单槽 Top 3 风险调整动量 · 1x 无杠杆 · SPY>EMA60 门控'
+        : 'Top 3 风险调整动量 · 1x 无杠杆 · SPY>EMA60 门控',
       top_k: 3,
-      open_positions: pos.filter(p => p.market === 'okx_us_stock').length,
+      staggered_enabled: usStaggered,
+      tranche_offset_td: 5,
+      open_positions: usPos.length,
+      u0_open_positions: usPos.filter(p => (p.tranche_id || 'U0') === 'U0').length,
+      u1_open_positions: usPos.filter(p => p.tranche_id === 'U1').length,
       macro_gate: { symbol: 'SPY', rule: 'SPY > EMA60', available: false },
       rebalance: {
         label: '美股双周轮动',
@@ -106,6 +116,23 @@ function buildFallbackStrategyStatus(d) {
         progress_pct: 0,
         due_now: !d.us_rot_last_rebalance_date,
         status_text: d.us_rot_last_rebalance_date ? '每 10 交易日调仓' : '尚未首轮调仓',
+      },
+      rebalance_u0: {
+        label: '美股槽位[U0]',
+        last_date: usU0Date,
+        interval_td: 10,
+        progress_pct: 0,
+        due_now: !usU0Date,
+        status_text: usU0Date ? '每 10 交易日调仓' : '尚未首轮调仓',
+      },
+      rebalance_u1: {
+        label: '美股槽位[U1]',
+        last_date: usU1Date,
+        interval_td: 10,
+        progress_pct: 0,
+        due_now: false,
+        state: usU1Date ? 'active' : 'cold_start_wait',
+        status_text: usU1Date ? '每 10 交易日调仓' : '待U0激活后错峰5交易日启动',
       },
     },
     a_share: {
@@ -183,6 +210,7 @@ function renderStrategyStatus() {
   const usGate = us.macro_gate || {};
   const aGate = ash.macro_gate || {};
   const bGate = cry.macro_gate || {};
+  const isUsStaggered = Boolean(us.staggered_enabled && us.rebalance_u0 && us.rebalance_u1);
   const isSatStaggered = Boolean(ash.sat_staggered_enabled && ash.rebalance_sat_s0 && ash.rebalance_sat_s1);
 
   const gateNums = (g, emaPrefix) => {
@@ -198,6 +226,19 @@ function renderStrategyStatus() {
   const btcExtra = bGate.available && bGate.ema10
     ? `<span>EMA10/20/60: ${fmtNum(bGate.ema10, 0)} / ${fmtNum(bGate.ema20, 0)} / ${fmtNum(bGate.ema60, 0)}</span><span>${bGate.short_blocked ? '禁逆势做空' : '多空双边开放'}</span>`
     : '<span>1D 趋势顺排 + 4H 信号执行</span><span>离线平滑降级</span>';
+
+  const usRebalHtml = isUsStaggered
+    ? `
+        ${rebalProgressHtml(us.rebalance_u0, '')}
+        ${rebalProgressHtml(us.rebalance_u1, 'accent')}
+      `
+    : `
+        ${rebalProgressHtml(us.rebalance, '')}
+      `;
+
+  const usFootLeft = isUsStaggered
+    ? `槽位U0 <strong>${us.u0_open_positions || 0}</strong>/${us.top_k || 3} · U1 <strong>${us.u1_open_positions || 0}</strong>/${us.top_k || 3}（共 ${us.open_positions || 0} 笔）`
+    : `当前美股在仓：<strong>${us.open_positions || 0}</strong> / Top ${us.top_k || 3}`;
 
   const aRebalHtml = isSatStaggered
     ? `
@@ -231,10 +272,10 @@ function renderStrategyStatus() {
         <div class="macro-nums">${gateNums(usGate, 'EMA')}</div>
       </div>
       <div class="rebal-list">
-        ${rebalProgressHtml(us.rebalance, '')}
+        ${usRebalHtml}
       </div>
       <div class="strat-foot">
-        <span>当前美股在仓：<strong>${us.open_positions || 0}</strong> / Top ${us.top_k || 3}</span>
+        <span>${usFootLeft}</span>
         <span>杠杆上限 ${us.leverage || 1}x</span>
       </div>
     </article>
@@ -292,6 +333,10 @@ function renderStrategyStatus() {
 function renderAccountCards() {
   const wrap = document.getElementById('account-cards');
   const d = STATE.data;
+  const usStatus = (d.strategy_status && d.strategy_status.us_stock) || {};
+  const isUsStaggered = Boolean(usStatus.staggered_enabled || d.us_rot_u1_last_rebalance_date);
+  const usU0Date = d.us_rot_u0_last_rebalance_date || d.us_rot_last_rebalance_date || '';
+  const usU1Date = d.us_rot_u1_last_rebalance_date || '';
   const aStatus = (d.strategy_status && d.strategy_status.a_share) || {};
   const isSatStaggered = Boolean(aStatus.sat_staggered_enabled || d.a_rot_stock_s1_last_rebalance_date);
   const satS0Date = d.a_rot_stock_s0_last_rebalance_date || d.a_rot_stock_last_rebalance_date || '';
@@ -312,6 +357,19 @@ function renderAccountCards() {
     });
     const totalPosPct = segs.reduce((s, x) => s + x.pct, 0);
     const cashPct = Math.max(0, 100 - totalPosPct);
+    const usRotBanner = isUsStaggered
+      ? `
+          <div class="rot-meta-banner">
+            <span>美股双槽位错峰最近调仓（U0 / U1）</span>
+            <strong>${esc(usU0Date || '待首次')} / ${esc(usU1Date || '待错峰激活')}</strong>
+          </div>
+        `
+      : `
+          <div class="rot-meta-banner">
+            <span>美股双周动量轮动最近调仓</span>
+            <strong>${esc(d.us_rot_last_rebalance_date || '待首次调仓')}</strong>
+          </div>
+        `;
     const aRotBanner = isSatStaggered
       ? `
           <div class="rot-meta-banner">
@@ -366,12 +424,7 @@ function renderAccountCards() {
             <span><i class="dot" style="background:var(--border-strong)"></i>现金 ${cashPct.toFixed(1)}%</span>
           </div>
         </div>
-        ${cfg.key === 'okx' ? `
-          <div class="rot-meta-banner">
-            <span>美股双周动量轮动最近调仓</span>
-            <strong>${esc(d.us_rot_last_rebalance_date || '待首次调仓')}</strong>
-          </div>
-        ` : aRotBanner}
+        ${cfg.key === 'okx' ? usRotBanner : aRotBanner}
       </article>
     `;
   }).join('');
@@ -1429,8 +1482,10 @@ function renderPositions() {
             const pendTxt = p.pending_rot_exit ? ' · 待T+1平仓' : '';
             stopCell = `<span class="pill rot-sat">卫星龙头月度${trancheLabel} · 510300门控${pendTxt}</span>`;
           } else if (isRot) {
-            statusPill = '<span class="pill rot" style="margin-left:4px">双周轮动</span>';
-            stopCell = '<span class="pill rot">双周轮动 · SPY门控</span>';
+            const trancheLabel = p.tranche_id ? `[${esc(p.tranche_id)}]` : '';
+            const usRotLbl = p.tranche_id ? `双周错峰${trancheLabel}` : '双周轮动';
+            statusPill = `<span class="pill rot" style="margin-left:4px">${usRotLbl}</span>`;
+            stopCell = `<span class="pill rot">${usRotLbl} · SPY门控</span>`;
           } else {
             statusPill = (p.partial_tp_done ? '<span class="pill half" style="margin-left:4px">余半</span>' : '') + secBadge;
             stopCell = `${fmtPrice(p.trail_stop)} ${p.be_moved ? '<span class="pill lock">锁盈</span>' : ''}`;
@@ -2287,7 +2342,20 @@ async function loadDashboard() {
   try {
     STATE.data = await fetchJsonWithFallback('dashboard_data.json');
     const rotParts = [];
-    if (STATE.data.us_rot_last_rebalance_date) rotParts.push(`美股轮动 ${STATE.data.us_rot_last_rebalance_date}`);
+    if (
+      STATE.data.us_rot_last_rebalance_date ||
+      STATE.data.us_rot_u0_last_rebalance_date ||
+      STATE.data.us_rot_u1_last_rebalance_date
+    ) {
+      const u0Date = STATE.data.us_rot_u0_last_rebalance_date || STATE.data.us_rot_last_rebalance_date || '—';
+      const u1Date = STATE.data.us_rot_u1_last_rebalance_date || '';
+      const usSt = (STATE.data.strategy_status && STATE.data.strategy_status.us_stock) || {};
+      if (u1Date || usSt.staggered_enabled) {
+        rotParts.push(`美股U0/U1 ${u0Date}/${u1Date || '待错峰'}`);
+      } else {
+        rotParts.push(`美股轮动 ${u0Date}`);
+      }
+    }
     if (
       STATE.data.a_rot_etf_last_rebalance_date ||
       STATE.data.a_rot_stock_last_rebalance_date ||

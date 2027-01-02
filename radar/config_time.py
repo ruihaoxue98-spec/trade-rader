@@ -53,6 +53,10 @@ A_ROT_CORE_ENTRY = "A-核心ETF双周轮动"
 A_ROT_SAT_SOURCE = "A-Sat-Stock-Rot"
 A_ROT_SAT_ENTRY = "A-卫星龙头月度轮动"
 
+# v6.1 美股双周日线动量轮动来源与买点标识常量
+US_ROT_SOURCE = "US-D4-MomRot"
+US_ROT_ENTRY = "US-D4双周动量轮动"
+
 
 def now_bj() -> datetime:
     return datetime.now(BJ_TZ)
@@ -170,6 +174,47 @@ def get_a_share_sat_tranche_id(pos_key: str, pos: Optional[Dict[str, Any]] = Non
         if "[S1]" in etag:
             return "S1"
     return "S0"
+
+
+def make_us_rot_pos_key(symbol: str, tranche_id: Optional[str] = None) -> str:
+    """构造美股双槽位唯一持仓键：开启错峰时返回 US:{symbol}:U0 / U1，关闭时返回原 OKX 标的键。"""
+    clean = extract_us_rot_symbol(symbol)
+    tid = str(tranche_id or "").strip().upper()
+    if tid in ("U0", "U1"):
+        return f"US:{clean}:{tid}"
+    return clean
+
+
+def extract_us_rot_symbol(pos_key: str, pos: Optional[Dict[str, Any]] = None) -> str:
+    """从持仓键（兼容历史 NVDA-USDT-SWAP 与错峰键 US:NVDA-USDT-SWAP:U0/U1）或持仓字典中提取纯净 OKX 标的键。"""
+    if isinstance(pos, dict):
+        sym = str(pos.get("symbol") or "").strip()
+        if sym and not sym.startswith("US:"):
+            return sym
+    raw = str(pos_key or "").strip()
+    if raw.startswith("US:"):
+        parts = raw.split(":")
+        if len(parts) >= 2 and parts[1]:
+            return parts[1].strip()
+    return raw
+
+
+def get_us_rot_tranche_id(pos_key: str, pos: Optional[Dict[str, Any]] = None) -> str:
+    """解析美股双周轮动持仓归属槽位（U0 / U1）；历史无后缀键默认归属 U0。"""
+    if isinstance(pos, dict):
+        tid = str(pos.get("tranche_id") or "").strip().upper()
+        if tid in ("U0", "U1"):
+            return tid
+    raw = str(pos_key or "").strip().upper()
+    if raw.endswith(":U1"):
+        return "U1"
+    if raw.endswith(":U0"):
+        return "U0"
+    if isinstance(pos, dict):
+        etag = str(pos.get("entry_tag") or "").upper()
+        if "[U1]" in etag:
+            return "U1"
+    return "U0"
 
 
 def is_a_share_t0_etf(code: str, name: str = "") -> bool:

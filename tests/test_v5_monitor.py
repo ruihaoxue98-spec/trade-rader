@@ -116,7 +116,9 @@ class TestV5Monitor(unittest.TestCase):
 
     # ==================== 1. 美股双周日线动量轮动 ====================
     def test_us_rotation_normal_rebalance_selects_top3_1x_and_writes_date(self) -> None:
-        """SPY > EMA60 时，按 ret60 / vol20 严格选 Top 3、1x 保证金建仓并写入 us_rot_last_rebalance_date。"""
+        """SPY > EMA60 时，按 ret60 / vol20 严格选 Top 3、1x 保证金建仓并写入 us_rot_last_rebalance_date（v5 单槽位回归）。"""
+        cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["us_rot_staggered_enabled"] = False
         pf = self._empty_portfolio(okx_cash=7500.0)
         closed = set()
         us_targets = [
@@ -156,7 +158,7 @@ class TestV5Monitor(unittest.TestCase):
             mock.patch.object(monitor, "send_wechat_push") as mock_push,
             mock.patch.object(monitor.time, "sleep", return_value=None),
         ):
-            monitor.run_us_stock_daily_rotation(pf, us_targets, self.cfg, closed)
+            monitor.run_us_stock_daily_rotation(pf, us_targets, cfg, closed)
 
         positions = pf["okx"]["positions"]
         self.assertEqual(set(positions.keys()), {"NVDA-USDT-SWAP", "AVGO-USDT-SWAP", "MSFT-USDT-SWAP"})
@@ -403,7 +405,9 @@ class TestV5Monitor(unittest.TestCase):
         self.assertEqual(len(df_daily), 89)  # 剔除最后一根未收盘/当日 Yahoo K 线
         self.assertAlmostEqual(live_px, okx_live_price, places=4)
 
-        # 端到端验证建仓成交价严格采用 OKX 实时价而非 Yahoo 收盘价
+        # 端到端验证建仓成交价严格采用 OKX 实时价而非 Yahoo 收盘价（v5 单槽位回归）
+        cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["us_rot_staggered_enabled"] = False
         pf = self._empty_portfolio(okx_cash=7500.0)
         spy_closes = _build_trend_series(80, 500.0, 0.002, 0.001)
 
@@ -423,7 +427,7 @@ class TestV5Monitor(unittest.TestCase):
             mock.patch.object(monitor, "send_wechat_push"),
             mock.patch.object(monitor.time, "sleep", return_value=None),
         ):
-            monitor.run_us_stock_daily_rotation(pf, [("SPY-USDT-SWAP", "Core"), ("NVDA-USDT-SWAP", "Core")], self.cfg, set())
+            monitor.run_us_stock_daily_rotation(pf, [("SPY-USDT-SWAP", "Core"), ("NVDA-USDT-SWAP", "Core")], cfg, set())
 
         mock_yf2.assert_called_once_with("NVDA")
         self.assertIn("NVDA-USDT-SWAP", pf["okx"]["positions"])

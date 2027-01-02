@@ -155,7 +155,9 @@ class TestV6AuditP0Fixes(unittest.TestCase):
 
     # ==================== 2. 美股非调仓日 SPY 连续 2 日破 EMA60 提前清仓 ====================
     def test_us_rotation_non_rebalance_day_early_defense_on_2_day_spy_break(self) -> None:
-        """非调仓日 SPY 连续 2 个收盘日跌破 EMA60 时立即清仓所有美股仓位，且仅 1 日跌破时不触发。"""
+        """非调仓日 SPY 连续 2 个收盘日跌破 EMA60 时立即清仓所有美股仓位，且仅 1 日跌破时不触发（v5 单槽位回归）。"""
+        cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["us_rot_staggered_enabled"] = False
         us_targets = [("SPY-USDT-SWAP", "Core"), ("NVDA-USDT-SWAP", "Core")]
         dt_ny = datetime(2026, 12, 22, 11, 0, tzinfo=monitor.NY_TZ)
         dt_bj = datetime(2026, 12, 23, 0, 0, tzinfo=monitor.BJ_TZ)
@@ -176,7 +178,7 @@ class TestV6AuditP0Fixes(unittest.TestCase):
             mock.patch.object(monitor, "send_wechat_push") as mock_push_1d,
             mock.patch.object(monitor.time, "sleep", return_value=None),
         ):
-            monitor.run_us_stock_daily_rotation(pf_one_day, us_targets, self.cfg, set())
+            monitor.run_us_stock_daily_rotation(pf_one_day, us_targets, cfg, set())
 
         self.assertIn("NVDA-USDT-SWAP", pf_one_day["okx"]["positions"])
         mock_push_1d.assert_not_called()
@@ -198,7 +200,7 @@ class TestV6AuditP0Fixes(unittest.TestCase):
             mock.patch.object(monitor, "send_wechat_push") as mock_push_2d,
             mock.patch.object(monitor.time, "sleep", return_value=None),
         ):
-            monitor.run_us_stock_daily_rotation(pf_two_days, us_targets, self.cfg, closed)
+            monitor.run_us_stock_daily_rotation(pf_two_days, us_targets, cfg, closed)
 
         self.assertNotIn("NVDA-USDT-SWAP", pf_two_days["okx"]["positions"])
         self.assertEqual(closed, {"NVDA-USDT-SWAP"})
@@ -268,7 +270,9 @@ class TestV6AuditP0Fixes(unittest.TestCase):
 
     # ==================== 4. 美股建仓受账户 60% 总保证金硬上限拦截 ====================
     def test_us_rotation_entry_respects_okx_account_60pct_total_margin_cap(self) -> None:
-        """账户总权益 7500 USDT，已有币圈仓位占用 3000 USDT（40%），60% 硬上限（4500 USDT）下美股最多新开 1 笔（1500 USDT）。"""
+        """账户总权益 7500 USDT，已有币圈仓位占用 3000 USDT（40%），60% 硬上限（4500 USDT）下美股最多新开 1 笔（1500 USDT，v5 单槽位回归）。"""
+        cfg = copy.deepcopy(self.cfg)
+        cfg["strategy"]["us_rot_staggered_enabled"] = False
         pf = self._empty_portfolio(okx_cash=4500.0)
         pf["okx"]["positions"]["BTC-USDT-SWAP"] = {
             "market": "okx_crypto",
@@ -308,7 +312,7 @@ class TestV6AuditP0Fixes(unittest.TestCase):
             mock.patch.object(monitor, "send_wechat_push"),
             mock.patch.object(monitor.time, "sleep", return_value=None),
         ):
-            monitor.run_us_stock_daily_rotation(pf, us_targets, self.cfg, set())
+            monitor.run_us_stock_daily_rotation(pf, us_targets, cfg, set())
 
         # 总权益 7500，60% 硬上限 = 4500；BTC 已占 3000，仅允许再开 1 笔 1500 USDT 的 Rank 1 (NVDA)
         us_positions = [sym for sym, p in pf["okx"]["positions"].items() if p["market"] == "okx_us_stock"]
