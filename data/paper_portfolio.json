@@ -1,6 +1,6 @@
 {
   "created_at": "2026-12-18T14:37:46.795264+08:00",
-  "updated_at": "2027-01-02T08:55:34.579934+08:00",
+  "updated_at": "2027-01-02T09:01:00.846566+08:00",
   "a_share": {
     "initial_capital": 300000.0,
     "cash": 300056.11,
@@ -22,7 +22,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:46+08:00",
         "entry_price": 729.27,
-        "last_price": 695.18,
+        "last_price": 694.86,
         "init_stop": 619.8795,
         "stop_price": 619.8795,
         "trail_stop": 619.8795,
@@ -35,7 +35,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -65.01,
+        "unrealized_pnl": -65.62,
         "entry_rr": "Score:8.1",
         "last_checked_ts": 1798470946685
       },
@@ -49,7 +49,7 @@
         "source_tag": "US-D4-MomRot",
         "entry_time": "2026-12-28T23:15:47+08:00",
         "entry_price": 274.79,
-        "last_price": 266.77,
+        "last_price": 266.74,
         "init_stop": 233.5715,
         "stop_price": 233.5715,
         "trail_stop": 233.5715,
@@ -62,7 +62,7 @@
         "leverage": 1.0,
         "notional": 1390.74,
         "margin_used": 1390.74,
-        "unrealized_pnl": -40.59,
+        "unrealized_pnl": -40.74,
         "entry_rr": "Score:5.3",
         "last_checked_ts": 1798470947879
       },
@@ -76,7 +76,7 @@
         "last_checked_ts": 1798848955617,
         "stop_updated_ts": 1798848955617,
         "entry_price": 46874.8,
-        "last_price": 46760.1,
+        "last_price": 46825.0,
         "extreme_price": 46484.1,
         "adverse_price": 46882.7,
         "init_stop": 48648.32980588323,
@@ -89,7 +89,7 @@
         "notional": 1094.96,
         "margin_used": 364.99,
         "leverage": 3.0,
-        "unrealized_pnl": 2.68,
+        "unrealized_pnl": 1.16,
         "entry_rr": 1.5
       },
       "PEPE-USDT-SWAP": {
@@ -102,7 +102,7 @@
         "last_checked_ts": 1798848958874,
         "stop_updated_ts": 1798848958874,
         "entry_price": 3.4426e-06,
-        "last_price": 3.4399e-06,
+        "last_price": 3.4451e-06,
         "extreme_price": 3.4285e-06,
         "adverse_price": 3.4522e-06,
         "init_stop": 3.634478754378511e-06,
@@ -115,7 +115,7 @@
         "notional": 743.29,
         "margin_used": 247.76,
         "leverage": 3.0,
-        "unrealized_pnl": 0.58,
+        "unrealized_pnl": -0.54,
         "entry_rr": 2.31
       }
     }
