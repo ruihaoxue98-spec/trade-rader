@@ -69,22 +69,28 @@ function gatePillHtml(gate) {
 
 function rebalProgressHtml(rebal, fillCls = '') {
   const r = rebal || {};
-  const dateTxt = r.last_date ? `最近 ${r.last_date}` : '尚未首轮调仓';
+  const isColdStartWait = r.state === 'cold_start_wait';
+  const dateTxt = r.last_date ? `最近 ${r.last_date}` : (isColdStartWait ? '待错峰首次激活' : '尚未首轮调仓');
   const pct = Math.max(0, Math.min(100, Number(r.progress_pct || 0)));
   const cls = r.due_now ? 'due' : fillCls;
+  const barWidth = (r.last_date || pct > 0) ? Math.max(4, pct) : 0;
   return `
     <div class="rebal-row">
       <div class="rebal-meta">
         <span><strong>${esc(r.label || '调仓进度')}</strong> <span class="rebal-date">(${esc(dateTxt)})</span></span>
         <span class="${r.due_now ? 'num-down' : ''}">${esc(r.status_text || '—')}</span>
       </div>
-      <div class="prog-track"><div class="prog-fill ${cls}" style="width:${r.last_date ? Math.max(4, pct) : 0}%"></div></div>
+      <div class="prog-track"><div class="prog-fill ${cls}" style="width:${barWidth}%"></div></div>
     </div>
   `;
 }
 
 function buildFallbackStrategyStatus(d) {
   const pos = d.positions || [];
+  const satPos = pos.filter(p => p.rotation_type === 'a_sat_stock');
+  const satS0Date = d.a_rot_stock_s0_last_rebalance_date || d.a_rot_stock_last_rebalance_date || '';
+  const satS1Date = d.a_rot_stock_s1_last_rebalance_date || '';
+  const satStaggered = Boolean(satS1Date || satPos.some(p => p.tranche_id === 'S0' || p.tranche_id === 'S1'));
   return {
     us_stock: {
       title: '美股 · 双周动量轮动',
@@ -104,14 +110,20 @@ function buildFallbackStrategyStatus(d) {
     },
     a_share: {
       title: 'A 股 · 双桶日线轮动',
-      arch_badge: '50% 核心ETF + 50% 卫星龙头',
-      subtitle: '核心ETF双周Top3 + 卫星龙头月度Top2（同行业限1只）',
+      arch_badge: satStaggered ? '50% 核心ETF + 卫星双子桶错峰（25%×2）' : '50% 核心ETF + 50% 卫星龙头',
+      subtitle: satStaggered
+        ? '核心ETF双周Top3 + 卫星双子桶错峰（25%×2，S0/S1各20d错开10d，桶内同行业限1只）'
+        : '核心ETF双周Top3 + 卫星龙头月度Top2（同行业限1只）',
       core_top_k: 3,
       sat_top_k: 2,
       sat_max_per_sector: 1,
+      sat_staggered_enabled: satStaggered,
+      sat_tranche_offset_td: 10,
       open_positions: pos.filter(p => p.market === 'a_share').length,
       core_open_positions: pos.filter(p => p.rotation_type === 'a_core_etf').length,
-      sat_open_positions: pos.filter(p => p.rotation_type === 'a_sat_stock').length,
+      sat_open_positions: satPos.length,
+      sat_s0_open_positions: satPos.filter(p => (p.tranche_id || 'S0') === 'S0').length,
+      sat_s1_open_positions: satPos.filter(p => p.tranche_id === 'S1').length,
       macro_gate: { symbol: '510300', rule: '510300 > EMA60', available: false },
       rebalance_core: {
         label: '核心ETF双周',
@@ -122,12 +134,29 @@ function buildFallbackStrategyStatus(d) {
         status_text: d.a_rot_etf_last_rebalance_date ? '每 10 交易日调仓' : '尚未首轮调仓',
       },
       rebalance_sat: {
-        label: '卫星龙头月度',
-        last_date: d.a_rot_stock_last_rebalance_date || '',
+        label: satStaggered ? '卫星S0月度 (25%)' : '卫星龙头月度',
+        last_date: satS0Date,
         interval_td: 20,
         progress_pct: 0,
-        due_now: !d.a_rot_stock_last_rebalance_date,
-        status_text: d.a_rot_stock_last_rebalance_date ? '每 20 交易日调仓' : '尚未首轮调仓',
+        due_now: !satS0Date,
+        status_text: satS0Date ? '每 20 交易日调仓' : '尚未首轮调仓',
+      },
+      rebalance_sat_s0: {
+        label: '卫星S0月度 (25%)',
+        last_date: satS0Date,
+        interval_td: 20,
+        progress_pct: 0,
+        due_now: !satS0Date,
+        status_text: satS0Date ? '每 20 交易日调仓' : '尚未首轮调仓',
+      },
+      rebalance_sat_s1: {
+        label: '卫星S1错峰 (25%)',
+        last_date: satS1Date,
+        interval_td: 20,
+        progress_pct: 0,
+        due_now: false,
+        state: satS1Date ? 'active' : 'cold_start_wait',
+        status_text: satS1Date ? '每 20 交易日调仓' : '待S0激活后错峰10交易日启动',
       },
     },
     crypto: {
@@ -154,6 +183,7 @@ function renderStrategyStatus() {
   const usGate = us.macro_gate || {};
   const aGate = ash.macro_gate || {};
   const bGate = cry.macro_gate || {};
+  const isSatStaggered = Boolean(ash.sat_staggered_enabled && ash.rebalance_sat_s0 && ash.rebalance_sat_s1);
 
   const gateNums = (g, emaPrefix) => {
     if (!g.available || g.price === null || g.price === undefined) {
@@ -168,6 +198,21 @@ function renderStrategyStatus() {
   const btcExtra = bGate.available && bGate.ema10
     ? `<span>EMA10/20/60: ${fmtNum(bGate.ema10, 0)} / ${fmtNum(bGate.ema20, 0)} / ${fmtNum(bGate.ema60, 0)}</span><span>${bGate.short_blocked ? '禁逆势做空' : '多空双边开放'}</span>`
     : '<span>1D 趋势顺排 + 4H 信号执行</span><span>离线平滑降级</span>';
+
+  const aRebalHtml = isSatStaggered
+    ? `
+        ${rebalProgressHtml(ash.rebalance_core, 'accent')}
+        ${rebalProgressHtml(ash.rebalance_sat_s0, 'sat')}
+        ${rebalProgressHtml(ash.rebalance_sat_s1, 'sat')}
+      `
+    : `
+        ${rebalProgressHtml(ash.rebalance_core, 'accent')}
+        ${rebalProgressHtml(ash.rebalance_sat, 'sat')}
+      `;
+
+  const aFootLeft = isSatStaggered
+    ? `核心ETF <strong>${ash.core_open_positions || 0}</strong>/${ash.core_top_k || 3} · 卫星S0 <strong>${ash.sat_s0_open_positions || 0}</strong>/${ash.sat_top_k || 2} · S1 <strong>${ash.sat_s1_open_positions || 0}</strong>/${ash.sat_top_k || 2}`
+    : `核心ETF <strong>${ash.core_open_positions || 0}</strong>/${ash.core_top_k || 3} · 卫星龙头 <strong>${ash.sat_open_positions || 0}</strong>/${ash.sat_top_k || 2}`;
 
   grid.innerHTML = `
     <article class="strat-card">
@@ -210,11 +255,10 @@ function renderStrategyStatus() {
         <div class="macro-nums">${gateNums(aGate, 'EMA')}</div>
       </div>
       <div class="rebal-list">
-        ${rebalProgressHtml(ash.rebalance_core, 'accent')}
-        ${rebalProgressHtml(ash.rebalance_sat, 'sat')}
+        ${aRebalHtml}
       </div>
       <div class="strat-foot">
-        <span>核心ETF <strong>${ash.core_open_positions || 0}</strong>/${ash.core_top_k || 3} · 卫星龙头 <strong>${ash.sat_open_positions || 0}</strong>/${ash.sat_top_k || 2}</span>
+        <span>${aFootLeft}</span>
         <span>A股总在仓 ${ash.open_positions || 0} 笔</span>
       </div>
     </article>
@@ -248,6 +292,10 @@ function renderStrategyStatus() {
 function renderAccountCards() {
   const wrap = document.getElementById('account-cards');
   const d = STATE.data;
+  const aStatus = (d.strategy_status && d.strategy_status.a_share) || {};
+  const isSatStaggered = Boolean(aStatus.sat_staggered_enabled || d.a_rot_stock_s1_last_rebalance_date);
+  const satS0Date = d.a_rot_stock_s0_last_rebalance_date || d.a_rot_stock_last_rebalance_date || '';
+  const satS1Date = d.a_rot_stock_s1_last_rebalance_date || '';
   const configs = [
     { key: 'okx', title: 'OKX 模拟盘（美股 + 币圈）', unit: 'USDT', shortUnit: 'U' },
     { key: 'a_share', title: 'A 股模拟盘（核心ETF + 卫星龙头）', unit: 'CNY', shortUnit: '元' },
@@ -259,10 +307,24 @@ function renderAccountCards() {
     const pillCls = acc.return_pct >= 0 ? 'up' : 'down';
     const segs = posList.map((p, i) => {
       const color = SEG_COLORS[i % SEG_COLORS.length];
-      return { name: p.name, pct: Math.max(0, p.weight_pct), color };
+      const dispName = p.tranche_id ? `${p.name}[${p.tranche_id}]` : p.name;
+      return { name: dispName, pct: Math.max(0, p.weight_pct), color };
     });
     const totalPosPct = segs.reduce((s, x) => s + x.pct, 0);
     const cashPct = Math.max(0, 100 - totalPosPct);
+    const aRotBanner = isSatStaggered
+      ? `
+          <div class="rot-meta-banner">
+            <span>A股双桶最近调仓（核心ETF / 卫星S0 / S1）</span>
+            <strong>${esc(d.a_rot_etf_last_rebalance_date || '待首次')} / ${esc(satS0Date || '待首次')} / ${esc(satS1Date || '待错峰激活')}</strong>
+          </div>
+        `
+      : `
+          <div class="rot-meta-banner">
+            <span>A股双桶最近调仓（核心ETF / 卫星龙头）</span>
+            <strong>${esc(d.a_rot_etf_last_rebalance_date || '待首次')} / ${esc(d.a_rot_stock_last_rebalance_date || '待首次')}</strong>
+          </div>
+        `;
 
     return `
       <article class="card">
@@ -309,12 +371,7 @@ function renderAccountCards() {
             <span>美股双周动量轮动最近调仓</span>
             <strong>${esc(d.us_rot_last_rebalance_date || '待首次调仓')}</strong>
           </div>
-        ` : `
-          <div class="rot-meta-banner">
-            <span>A股双桶最近调仓（核心ETF / 卫星龙头）</span>
-            <strong>${esc(d.a_rot_etf_last_rebalance_date || '待首次')} / ${esc(d.a_rot_stock_last_rebalance_date || '待首次')}</strong>
-          </div>
-        `}
+        ` : aRotBanner}
       </article>
     `;
   }).join('');
@@ -744,12 +801,14 @@ function renderSectorDistribution() {
     return;
   }
   const limit = sd.sat_max_per_sector || 1;
+  const isStaggered = Boolean(sd.sat_staggered_enabled);
+  const totalSlots = sd.sat_total_slots || sd.sat_top_k || 2;
   const satMap = {};
   (sd.sat_sectors || []).forEach(x => { satMap[x.sector] = x; });
   const allSectors = [...new Set([...(sd.pool_sectors || []), ...Object.keys(satMap)])];
 
   const compliancePill = sd.all_compliant
-    ? `<span class="pill up sm">✅ 合规 · 同行业限 ${limit} 只</span>`
+    ? `<span class="pill up sm">✅ 合规 · ${isStaggered ? `桶内同行业限 ${limit} 只` : `同行业限 ${limit} 只`}</span>`
     : `<span class="pill down sm">⚠️ 同行业超限告警</span>`;
 
   const chipsHtml = allSectors.map(sec => {
@@ -758,8 +817,9 @@ function renderSectorDistribution() {
       return `<span class="sector-chip">${esc(sec)} <span>0/${limit}</span></span>`;
     }
     const cls = info.compliant ? 'occupied' : 'violated';
-    const names = (info.symbols || []).map(s => `${s.name} ${Number(s.weight_pct || 0).toFixed(1)}%`).join('、');
-    return `<span class="sector-chip ${cls}">${esc(sec)} ${info.count}/${limit} <span class="sc-names">· ${esc(names)}</span></span>`;
+    const names = (info.symbols || []).map(s => `${s.name}${s.tranche_id ? `[${s.tranche_id}]` : ''} ${Number(s.weight_pct || 0).toFixed(1)}%`).join('、');
+    const countTxt = isStaggered ? `${info.count}笔` : `${info.count}/${limit}`;
+    return `<span class="sector-chip ${cls}">${esc(sec)} ${esc(countTxt)} <span class="sc-names">· ${esc(names)}</span></span>`;
   }).join('');
 
   let refHtml = '';
@@ -773,7 +833,7 @@ function renderSectorDistribution() {
   wrap.innerHTML = `
     <div class="sector-panel">
       <div class="sector-panel-head">
-        <span>A 股卫星龙头桶 · 行业标签分布（已占 ${sd.sat_positions_count || 0} / ${sd.sat_top_k || 2} 席）</span>
+        <span>A 股卫星龙头桶${isStaggered ? '（S0+S1 错峰双子桶）' : ''} · 行业标签分布（已占 ${sd.sat_positions_count || 0} / ${totalSlots} 席）</span>
         ${compliancePill}
       </div>
       <div class="sector-chips">${chipsHtml}</div>
@@ -1207,7 +1267,7 @@ function openOrderGuideModal(pos) {
           ${esc(rotDetailNote)}
         </div>
         <div style="margin-top:6px;font-size:12px;color:var(--ink-soft)">
-          当前退出机制：<code>${esc(ruleTxt)}</code>${pos.sector ? ` ｜ 行业标签：<code>${esc(pos.sector)}</code>` : ''}
+          当前退出机制：<code>${esc(ruleTxt)}</code>${pos.tranche_id ? ` ｜ 子桶：<code>${esc(pos.tranche_id)}</code>` : ''}${pos.sector ? ` ｜ 行业标签：<code>${esc(pos.sector)}</code>` : ''}
         </div>
       </div>
       ${pendTxt}
@@ -1364,9 +1424,10 @@ function renderPositions() {
             const pendTxt = p.pending_rot_exit ? ' · 待T+1平仓' : '';
             stopCell = `<span class="pill rot">核心ETF双周 · 510300门控${pendTxt}</span>`;
           } else if (isASat) {
-            statusPill = `<span class="pill rot-sat" style="margin-left:4px">卫星龙头月度</span>${secBadge}`;
+            const trancheLabel = p.tranche_id ? `[${esc(p.tranche_id)}]` : '';
+            statusPill = `<span class="pill rot-sat" style="margin-left:4px">卫星龙头月度${trancheLabel}</span>${secBadge}`;
             const pendTxt = p.pending_rot_exit ? ' · 待T+1平仓' : '';
-            stopCell = `<span class="pill rot-sat">卫星龙头月度 · 510300门控${pendTxt}</span>`;
+            stopCell = `<span class="pill rot-sat">卫星龙头月度${trancheLabel} · 510300门控${pendTxt}</span>`;
           } else if (isRot) {
             statusPill = '<span class="pill rot" style="margin-left:4px">双周轮动</span>';
             stopCell = '<span class="pill rot">双周轮动 · SPY门控</span>';
@@ -2227,8 +2288,19 @@ async function loadDashboard() {
     STATE.data = await fetchJsonWithFallback('dashboard_data.json');
     const rotParts = [];
     if (STATE.data.us_rot_last_rebalance_date) rotParts.push(`美股轮动 ${STATE.data.us_rot_last_rebalance_date}`);
-    if (STATE.data.a_rot_etf_last_rebalance_date || STATE.data.a_rot_stock_last_rebalance_date) {
-      rotParts.push(`A股核心/卫星 ${STATE.data.a_rot_etf_last_rebalance_date || '—'}/${STATE.data.a_rot_stock_last_rebalance_date || '—'}`);
+    if (
+      STATE.data.a_rot_etf_last_rebalance_date ||
+      STATE.data.a_rot_stock_last_rebalance_date ||
+      STATE.data.a_rot_stock_s1_last_rebalance_date
+    ) {
+      const s0Date = STATE.data.a_rot_stock_s0_last_rebalance_date || STATE.data.a_rot_stock_last_rebalance_date || '—';
+      const s1Date = STATE.data.a_rot_stock_s1_last_rebalance_date || '';
+      const aSt = (STATE.data.strategy_status && STATE.data.strategy_status.a_share) || {};
+      if (s1Date || aSt.sat_staggered_enabled) {
+        rotParts.push(`A股核心/S0/S1 ${STATE.data.a_rot_etf_last_rebalance_date || '—'}/${s0Date}/${s1Date || '待错峰'}`);
+      } else {
+        rotParts.push(`A股核心/卫星 ${STATE.data.a_rot_etf_last_rebalance_date || '—'}/${s0Date}`);
+      }
     }
     const rotTxt = rotParts.length ? ` ｜ ${rotParts.join(' ｜ ')}` : '';
     statusEl.textContent = `最后同步：${STATE.data.updated_at} ｜ 累计平仓 ${STATE.data.overall.count} 笔 ｜ 在仓 ${STATE.data.positions.length} 笔${rotTxt}`;

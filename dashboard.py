@@ -875,8 +875,28 @@ def _collect_open_positions(
         acc = portfolio.get(acc_key) or {}
         acc_snap = _calc_account_snapshot(acc)
         equity = acc_snap["equity"]
-        for sym, pos in (acc.get("positions") or {}).items():
+        for pos_key, pos in (acc.get("positions") or {}).items():
             mkt = str(pos.get("market") or ("a_share" if acc_key == "a_share" else "okx_crypto"))
+            raw_sym = str(pos.get("symbol") or "").strip()
+            if acc_key == "a_share":
+                if raw_sym and not raw_sym.startswith("A_SHARE:"):
+                    sym = raw_sym
+                elif str(pos_key).startswith("A_SHARE:") and len(str(pos_key).split(":")) >= 2:
+                    sym = str(pos_key).split(":")[1].strip()
+                else:
+                    sym = str(pos_key)
+                tranche_id = str(pos.get("tranche_id") or "").strip().upper()
+                if not tranche_id and str(pos_key).upper().endswith((":S0", ":S1")):
+                    tranche_id = str(pos_key).upper().rsplit(":", 1)[-1]
+                if not tranche_id:
+                    etag_u = str(pos.get("entry_tag") or "").upper()
+                    if "[S1]" in etag_u:
+                        tranche_id = "S1"
+                    elif "[S0]" in etag_u:
+                        tranche_id = "S0"
+            else:
+                sym = str(pos_key)
+                tranche_id = ""
             name = re.sub(r"\s+", "", str(pos.get("name") or sym)).replace("|", "/")
             side = str(pos.get("side") or "long")
             entry_p = _safe_float(pos.get("entry_price"))
@@ -906,8 +926,8 @@ def _collect_open_positions(
             elif source_tag == "A-Sat-Stock-Rot" or "卫星龙头月度轮动" in entry_tag:
                 is_rotation = True
                 rotation_type = "a_sat_stock"
-                rotation_badge = "卫星龙头月度轮动"
-                rotation_rule = "月度轮动(510300>EMA60)"
+                rotation_badge = f"卫星龙头[{tranche_id}]" if tranche_id else "卫星龙头月度轮动"
+                rotation_rule = f"月度错峰[{tranche_id}](510300>EMA60)" if tranche_id else "月度轮动(510300>EMA60)"
             elif source_tag == "US-D4-MomRot" or "动量轮动" in entry_tag:
                 is_rotation = True
                 rotation_type = "us_mom_rot"
@@ -937,7 +957,9 @@ def _collect_open_positions(
                     "account": acc_key,
                     "market": mkt,
                     "market_label": MARKET_LABELS.get(mkt, mkt),
+                    "pos_key": str(pos_key),
                     "symbol": sym,
+                    "tranche_id": tranche_id,
                     "name": name,
                     "sector": sector,
                     "side": side,
@@ -971,7 +993,7 @@ def _collect_open_positions(
                     "short_unit": short_unit,
                 }
             )
-    items.sort(key=lambda x: (MARKET_ORDER.get(x["market"], 9), x["symbol"]))
+    items.sort(key=lambda x: (MARKET_ORDER.get(x["market"], 9), x["symbol"], x.get("tranche_id", "")))
     return items
 
 
@@ -1984,10 +2006,11 @@ def build_sector_distribution(
     positions: List[Dict[str, Any]],
     cfg: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """汇总 A 股卫星龙头桶的行业标签分布（用于一眼核对同行业限 1 只）。"""
+    """汇总 A 股卫星龙头桶的行业标签分布（错峰模式下按子桶 S0/S1 各自独立校验同行业限 1 只）。"""
     s = cfg.get("strategy") or {}
     max_per_sector = int(_safe_float(s.get("a_rot_sat_max_per_sector"), 1))
     sat_top_k = int(_safe_float(s.get("a_rot_sat_top_k"), 2))
+    sat_staggered = bool(s.get("a_rot_sat_staggered_enabled", False))
     _, pool_sectors = _build_sector_lookup(cfg)
 
     a_positions = [p for p in positions if p.get("market") == "a_share"]
@@ -1997,7 +2020,7 @@ def build_sector_distribution(
         if p.get("rotation_type") == "a_sat_stock" or p.get("source_tag") == "A-Sat-Stock-Rot"
     ]
 
-    def _group_by_sector(pos_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _group_by_sector(pos_list: List[Dict[str, Any]], per_tranche_cap: bool = False) -> List[Dict[str, Any]]:
         bucket: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         for p in pos_list:
             sec = str(p.get("sector") or "").strip() or "未标注行业"
@@ -2008,16 +2031,25 @@ def build_sector_distribution(
         out: List[Dict[str, Any]] = []
         for sec in ordered_keys:
             items = bucket[sec]
+            if per_tranche_cap:
+                by_tr: Dict[str, int] = defaultdict(int)
+                for x in items:
+                    tid = str(x.get("tranche_id") or "").strip().upper() or "S0"
+                    by_tr[tid] += 1
+                compliant = all(cnt <= max_per_sector for cnt in by_tr.values())
+            else:
+                compliant = len(items) <= max_per_sector
             out.append(
                 {
                     "sector": sec,
                     "count": len(items),
                     "limit": max_per_sector,
-                    "compliant": len(items) <= max_per_sector,
+                    "compliant": compliant,
                     "weight_pct": round(sum(_safe_float(x.get("weight_pct")) for x in items), 1),
                     "symbols": [
                         {
                             "symbol": x["symbol"],
+                            "tranche_id": x.get("tranche_id") or "",
                             "name": x["name"],
                             "weight_pct": x["weight_pct"],
                             "return_on_margin_pct": x["return_on_margin_pct"],
@@ -2029,14 +2061,16 @@ def build_sector_distribution(
             )
         return out
 
-    sat_sectors = _group_by_sector(sat_positions)
-    all_a_sectors = _group_by_sector(a_positions)
+    sat_sectors = _group_by_sector(sat_positions, per_tranche_cap=sat_staggered)
+    all_a_sectors = _group_by_sector(a_positions, per_tranche_cap=False)
     occupied_sat = {x["sector"] for x in sat_sectors}
     all_compliant = all(x["compliant"] for x in sat_sectors)
 
     return {
         "sat_max_per_sector": max_per_sector,
         "sat_top_k": sat_top_k,
+        "sat_staggered_enabled": sat_staggered,
+        "sat_total_slots": sat_top_k * 2 if sat_staggered else sat_top_k,
         "sat_positions_count": len(sat_positions),
         "all_a_share_positions_count": len(a_positions),
         "sat_sectors": sat_sectors,
@@ -2044,6 +2078,75 @@ def build_sector_distribution(
         "pool_sectors": pool_sectors,
         "available_sectors": [sec for sec in pool_sectors if sec not in occupied_sat],
         "all_compliant": all_compliant,
+    }
+
+
+def _build_sat_s1_rebalance_progress(
+    s0_last: str,
+    s1_last: str,
+    sat_interval_td: int,
+    offset_td: int,
+    now_dt: datetime,
+) -> Dict[str, Any]:
+    """构建卫星 S1 子桶调仓进度：已激活走正常 20d 周期，未激活展示冷启动错峰倒计时。"""
+    clean_s1 = str(s1_last or "").strip()[:10]
+    if clean_s1:
+        return _build_rebalance_progress("卫星龙头[S1]", clean_s1, sat_interval_td, now_dt, "a_share")
+
+    offset = max(1, int(offset_td))
+    clean_s0 = str(s0_last or "").strip()[:10]
+    if not clean_s0:
+        return {
+            "label": "卫星龙头[S1]",
+            "last_date": "",
+            "interval_td": sat_interval_td,
+            "elapsed_td": 0,
+            "remaining_td": offset,
+            "progress_pct": 0.0,
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 · 待 S0 满 {offset} 交易日后激活",
+        }
+    try:
+        s0_dt = datetime.strptime(clean_s0, "%Y-%m-%d").replace(tzinfo=BJ_TZ)
+    except ValueError:
+        s0_dt = None
+    if s0_dt is None:
+        return {
+            "label": "卫星龙头[S1]",
+            "last_date": "",
+            "interval_td": sat_interval_td,
+            "elapsed_td": 0,
+            "remaining_td": offset,
+            "progress_pct": 0.0,
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 · 待 S0 满 {offset} 交易日后激活",
+        }
+    elapsed = _count_trading_days(s0_dt, now_dt.astimezone(BJ_TZ), market="a_share")
+    if elapsed < offset:
+        rem = offset - elapsed
+        return {
+            "label": "卫星龙头[S1]",
+            "last_date": "",
+            "interval_td": offset,
+            "elapsed_td": elapsed,
+            "remaining_td": rem,
+            "progress_pct": round(min(100.0, elapsed / offset * 100.0), 1),
+            "due_now": False,
+            "state": "cold_start_wait",
+            "status_text": f"冷启动错峰 {elapsed}/{offset} 日 · 余 {rem} 日激活",
+        }
+    return {
+        "label": "卫星龙头[S1]",
+        "last_date": "",
+        "interval_td": offset,
+        "elapsed_td": elapsed,
+        "remaining_td": 0,
+        "progress_pct": 100.0,
+        "due_now": True,
+        "state": "due",
+        "status_text": f"冷启动满 {elapsed}/{offset} 日 · 本轮可首次激活",
     }
 
 
@@ -2066,6 +2169,8 @@ def build_strategy_status(
     a_core_td = int(_safe_float(s.get("a_rot_core_rebalance_trading_days"), 10))
     a_sat_td = int(_safe_float(s.get("a_rot_sat_rebalance_trading_days"), 20))
     a_sat_cap = int(_safe_float(s.get("a_rot_sat_max_per_sector"), 1))
+    a_sat_staggered = bool(s.get("a_rot_sat_staggered_enabled", False))
+    a_sat_offset_td = max(1, int(_safe_float(s.get("a_rot_sat_tranche_offset_td"), 10)))
     crypto_ltf = str(s.get("crypto_ltf_bar") or "4H")
     crypto_htf = str(s.get("crypto_htf_bar") or "1Dutc")
     crypto_align = bool(s.get("enable_crypto_htf_ema_align", True))
@@ -2074,12 +2179,32 @@ def build_strategy_status(
     us_last = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
     a_etf_last = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
     a_sat_last = str(portfolio.get("a_rot_stock_last_rebalance_date") or "").strip()
+    a_sat_s0_last = str(portfolio.get("a_rot_stock_s0_last_rebalance_date") or a_sat_last).strip()
+    a_sat_s1_last = str(portfolio.get("a_rot_stock_s1_last_rebalance_date") or "").strip()
 
     us_open = sum(1 for p in positions if p["market"] == "okx_us_stock")
     a_open = sum(1 for p in positions if p["market"] == "a_share")
     a_core_open = sum(1 for p in positions if p.get("rotation_type") == "a_core_etf")
-    a_sat_open = sum(1 for p in positions if p.get("rotation_type") == "a_sat_stock")
+    a_sat_positions = [p for p in positions if p.get("rotation_type") == "a_sat_stock"]
+    a_sat_open = len(a_sat_positions)
+    a_sat_s1_open = sum(1 for p in a_sat_positions if str(p.get("tranche_id") or "").upper() == "S1")
+    a_sat_s0_open = a_sat_open - a_sat_s1_open
     crypto_open = sum(1 for p in positions if p["market"] == "okx_crypto")
+
+    half_sat_w = a_sat_w / 2.0
+    half_sat_str = f"{half_sat_w:g}%"
+    if a_sat_staggered:
+        a_arch_badge = f"{a_core_w}% 核心ETF + 卫星双子桶错峰（{half_sat_str}×2）"
+        a_subtitle = (
+            f"核心ETF双周Top{a_core_k} + 卫星双子桶错峰（{half_sat_str}×2，S0/S1错{a_sat_offset_td}日，"
+            f"单桶Top{a_sat_k}同行业限{a_sat_cap}只）"
+        )
+    else:
+        a_arch_badge = f"{a_core_w}% 核心ETF + {a_sat_w}% 卫星龙头"
+        a_subtitle = f"核心ETF双周Top{a_core_k} + 卫星龙头月度Top{a_sat_k}（同行业限{a_sat_cap}只）"
+
+    rebal_sat_s0 = _build_rebalance_progress("卫星龙头[S0]", a_sat_s0_last, a_sat_td, now_dt, "a_share")
+    rebal_sat_s1 = _build_sat_s1_rebalance_progress(a_sat_s0_last, a_sat_s1_last, a_sat_td, a_sat_offset_td, now_dt)
 
     return {
         "us_stock": {
@@ -2094,19 +2219,25 @@ def build_strategy_status(
         },
         "a_share": {
             "title": "A 股 · 双桶日线轮动",
-            "arch_badge": f"{a_core_w}% 核心ETF + {a_sat_w}% 卫星龙头",
-            "subtitle": f"核心ETF双周Top{a_core_k} + 卫星龙头月度Top{a_sat_k}（同行业限{a_sat_cap}只）",
+            "arch_badge": a_arch_badge,
+            "subtitle": a_subtitle,
             "core_weight_pct": a_core_w,
             "sat_weight_pct": a_sat_w,
             "core_top_k": a_core_k,
             "sat_top_k": a_sat_k,
             "sat_max_per_sector": a_sat_cap,
+            "sat_staggered_enabled": a_sat_staggered,
+            "sat_tranche_offset_td": a_sat_offset_td,
             "open_positions": a_open,
             "core_open_positions": a_core_open,
             "sat_open_positions": a_sat_open,
+            "sat_s0_open_positions": a_sat_s0_open,
+            "sat_s1_open_positions": a_sat_s1_open,
             "macro_gate": macro_gates.get("hs300") or _degraded_macro_gate("510300", "沪深300ETF", "510300 > EMA60", 60),
             "rebalance_core": _build_rebalance_progress("核心ETF双周", a_etf_last, a_core_td, now_dt, "a_share"),
             "rebalance_sat": _build_rebalance_progress("卫星龙头月度", a_sat_last, a_sat_td, now_dt, "a_share"),
+            "rebalance_sat_s0": rebal_sat_s0,
+            "rebalance_sat_s1": rebal_sat_s1,
         },
         "crypto": {
             "title": "币圈 · 4H/1D 顺排趋势",
@@ -2190,6 +2321,8 @@ def build_dashboard_payload(
     us_rot_last_rebal = str(portfolio.get("us_rot_last_rebalance_date") or "").strip()
     a_rot_etf_last_rebal = str(portfolio.get("a_rot_etf_last_rebalance_date") or "").strip()
     a_rot_stock_last_rebal = str(portfolio.get("a_rot_stock_last_rebalance_date") or "").strip()
+    a_rot_stock_s0_last_rebal = str(portfolio.get("a_rot_stock_s0_last_rebalance_date") or a_rot_stock_last_rebal).strip()
+    a_rot_stock_s1_last_rebal = str(portfolio.get("a_rot_stock_s1_last_rebalance_date") or "").strip()
 
     gates = macro_gates if isinstance(macro_gates, dict) else fetch_macro_gates(cfg, enabled=False)
     strategy_status = build_strategy_status(portfolio, positions, cfg, gates, updated_dt)
@@ -2209,6 +2342,8 @@ def build_dashboard_payload(
         "us_rot_last_rebalance_date": us_rot_last_rebal,
         "a_rot_etf_last_rebalance_date": a_rot_etf_last_rebal,
         "a_rot_stock_last_rebalance_date": a_rot_stock_last_rebal,
+        "a_rot_stock_s0_last_rebalance_date": a_rot_stock_s0_last_rebal,
+        "a_rot_stock_s1_last_rebalance_date": a_rot_stock_s1_last_rebal,
         "strategy_status": strategy_status,
         "drawdown_analytics": drawdown_analytics,
         "sector_distribution": sector_distribution,
@@ -2238,11 +2373,13 @@ def render_readme_section(payload: Dict[str, Any]) -> str:
     us_rot_date = payload.get("us_rot_last_rebalance_date") or "尚未调仓"
     a_etf_date = payload.get("a_rot_etf_last_rebalance_date") or "尚未调仓"
     a_stk_date = payload.get("a_rot_stock_last_rebalance_date") or "尚未调仓"
+    a_stk_s1_date = payload.get("a_rot_stock_s1_last_rebalance_date") or ""
+    a_stk_display = f"S0 `{a_stk_date}` / S1 `{a_stk_s1_date}`" if a_stk_s1_date else f"**`{a_stk_date}`**"
 
     lines: List[str] = [
         (
             f"> 最后同步：**{payload['updated_at']}** ｜ 美股轮动调仓：**`{us_rot_date}`** ｜ "
-            f"A股双桶调仓：核心ETF **`{a_etf_date}`** / 卫星龙头 **`{a_stk_date}`** ｜ "
+            f"A股双桶调仓：核心ETF **`{a_etf_date}`** / 卫星龙头 {a_stk_display} ｜ "
             f"[打开交互式网页看板（可点击单笔交易查看走势图）](https://ruihaoxue98-spec.github.io/trade-rader/)"
         ),
         "",

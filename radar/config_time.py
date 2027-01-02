@@ -131,10 +131,52 @@ def is_us_stock_entry_time(cfg: Dict[str, Any], dt_ny: Optional[datetime] = None
     return start_hm <= hm <= end_hm
 
 
+def make_a_share_sat_pos_key(code: str, tranche_id: Optional[str] = None) -> str:
+    """构造 A 股卫星子桶唯一持仓键：开启错峰时返回 A_SHARE:{code}:S0 / S1，关闭时返回原 6 位代码。"""
+    clean = extract_a_share_code(code)
+    tid = str(tranche_id or "").strip().upper()
+    if tid in ("S0", "S1"):
+        return f"A_SHARE:{clean}:{tid}"
+    return clean
+
+
+def extract_a_share_code(pos_key: str, pos: Optional[Dict[str, Any]] = None) -> str:
+    """从持仓键（兼容历史 300308 与错峰键 A_SHARE:300308:S0/S1）或持仓字典中提取纯净 6 位证券代码。"""
+    if isinstance(pos, dict):
+        sym = str(pos.get("symbol") or "").strip()
+        if sym and not sym.startswith("A_SHARE:"):
+            return sym
+    raw = str(pos_key or "").strip()
+    if raw.startswith("A_SHARE:"):
+        parts = raw.split(":")
+        if len(parts) >= 2 and parts[1]:
+            return parts[1].strip()
+    return raw
+
+
+def get_a_share_sat_tranche_id(pos_key: str, pos: Optional[Dict[str, Any]] = None) -> str:
+    """解析 A 股卫星持仓归属子桶（S0 / S1）；历史无后缀键默认归属 S0。"""
+    if isinstance(pos, dict):
+        tid = str(pos.get("tranche_id") or "").strip().upper()
+        if tid in ("S0", "S1"):
+            return tid
+    raw = str(pos_key or "").strip().upper()
+    if raw.endswith(":S1"):
+        return "S1"
+    if raw.endswith(":S0"):
+        return "S0"
+    if isinstance(pos, dict):
+        etag = str(pos.get("entry_tag") or "").upper()
+        if "[S1]" in etag:
+            return "S1"
+    return "S0"
+
+
 def is_a_share_t0_etf(code: str, name: str = "") -> bool:
     if "黄金股" in name:
         return False
-    return code in T0_ETF_EXACT_CODES or code.startswith(T0_ETF_PREFIXES)
+    clean = extract_a_share_code(code)
+    return clean in T0_ETF_EXACT_CODES or clean.startswith(T0_ETF_PREFIXES)
 
 
 def run_with_timeout(fn, *args, timeout: int = 20, **kwargs):
@@ -193,4 +235,9 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 def is_a_share_rotation_position(pos: Dict[str, Any]) -> bool:
     src = str(pos.get("source_tag") or "")
     etag = str(pos.get("entry_tag") or "")
-    return src in (A_ROT_CORE_SOURCE, A_ROT_SAT_SOURCE) or etag in (A_ROT_CORE_ENTRY, A_ROT_SAT_ENTRY)
+    return (
+        src in (A_ROT_CORE_SOURCE, A_ROT_SAT_SOURCE)
+        or etag in (A_ROT_CORE_ENTRY, A_ROT_SAT_ENTRY)
+        or "核心ETF双周轮动" in etag
+        or "卫星龙头月度轮动" in etag
+    )
