@@ -19,10 +19,14 @@ from radar.config_time import (
     BJ_TZ,
     CRYPTO_LINKED_US_STOCKS,
     NY_TZ,
+    US_ROT_ENTRY,
+    US_ROT_SOURCE,
     count_trading_days,
     extract_a_share_code,
+    extract_us_rot_symbol,
     fmt_price,
     get_a_share_sat_tranche_id,
+    get_us_rot_tranche_id,
     is_a_share_entry_time,
     is_a_share_rotation_position,
     is_a_share_t0_etf,
@@ -30,6 +34,7 @@ from radar.config_time import (
     is_us_stock_entry_time,
     load_config,
     make_a_share_sat_pos_key,
+    make_us_rot_pos_key,
     now_bj,
     now_ny,
 )
@@ -719,7 +724,7 @@ def open_paper_position(
     return True
 
 
-# ==================== v5 新增：美股双周日线动量轮动 & A 股大盘防守/RS 过滤 ====================
+# ==================== v5/v6.1 新增：美股双周日线动量轮动（支持 U0/U1 交错双槽位） & A 股大盘防守/RS 过滤 ====================
 def _close_us_rotation_position(
     portfolio: Dict[str, Any],
     symbol: str,
@@ -729,9 +734,16 @@ def _close_us_rotation_position(
     closed_this_run: Set[str],
 ) -> None:
     acc = portfolio["okx"]
-    pos = acc["positions"].get(symbol)
+    pos_key = str(symbol)
+    pos = acc["positions"].get(pos_key)
     if not pos or not math.isfinite(exit_price) or exit_price <= 0:
         return
+    clean_sym = extract_us_rot_symbol(pos_key, pos)
+    tranche_id = str(pos.get("tranche_id") or "").strip().upper()
+    if not tranche_id and pos_key.upper().endswith((":U0", ":U1")):
+        tranche_id = pos_key.upper().rsplit(":", 1)[-1]
+    disp_sym = f"{clean_sym}·{tranche_id}" if tranche_id else clean_sym
+
     entry_price = float(pos["entry_price"])
     if not math.isfinite(entry_price) or entry_price <= 0:
         return
@@ -740,19 +752,20 @@ def _close_us_rotation_position(
     side = pos.get("side", "long")
     pnl_ratio = (exit_price - entry_price) / entry_price if side == "long" else (entry_price - exit_price) / entry_price
     gross, fee, net, rom, unit = resolve("_calc_trade_pnl_and_fee", _calc_trade_pnl_and_fee)(
-        "okx", symbol, pos, notional, margin_used, pnl_ratio, cfg
+        "okx", clean_sym, pos, notional, margin_used, pnl_ratio, cfg
     )
     now_dt = resolve("now_bj", now_bj)()
     entry_dt = _parse_dt_in_tz(pos.get("entry_time"), BJ_TZ) or now_dt
     hours_held = max((now_dt - entry_dt).total_seconds() / 3600.0, 0.0)
+    # trade_id 保留 pos_key（含 U0/U1 后缀），避免同日防守清仓同一只美股的两个槽位发生 CSV 去重碰撞
     row = {
-        "trade_id": f"{symbol}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|rot",
+        "trade_id": f"{pos_key}|{entry_dt.strftime('%Y-%m-%d %H:%M')}|{now_dt.strftime('%Y-%m-%d %H:%M')}|rot",
         "close_time": now_dt.strftime("%Y-%m-%d %H:%M"),
         "market": "okx_us_stock",
-        "symbol": symbol,
+        "symbol": clean_sym,
         "name": pos["name"],
         "side": side,
-        "entry_tag": pos.get("entry_tag", "US-D4动量轮动"),
+        "entry_tag": pos.get("entry_tag", US_ROT_ENTRY),
         "entry_time": entry_dt.strftime("%Y-%m-%d %H:%M"),
         "entry_price": round(entry_price, 6),
         "exit_price": round(exit_price, 6),
@@ -770,15 +783,16 @@ def _close_us_rotation_position(
     }
     acc["cash"] = round(float(acc["cash"]) + margin_used + net, 2)
     acc["realized_pnl"] = round(float(acc["realized_pnl"]) + net, 2)
-    del acc["positions"][symbol]
-    closed_this_run.add(symbol)
+    del acc["positions"][pos_key]
+    closed_this_run.add(pos_key)
     portfolio.setdefault("pending_trades", []).append(row)
     resolve("save_portfolio", save_portfolio)(portfolio)
     resolve("flush_pending_trades", flush_pending_trades)(portfolio)
     _fmt_price = resolve("fmt_price", fmt_price)
     resolve("send_wechat_push", send_wechat_push)(
-        f"【美股动量轮动平仓】{pos['name']} ({symbol})",
+        f"【美股动量轮动平仓】{pos['name']} ({disp_sym})",
         [
+            f"- **槽位**：{pos.get('entry_tag', US_ROT_ENTRY)}",
             f"- **原因**：{reason}",
             f"- **入场 / 平仓价**：`{_fmt_price(entry_price)}` → `{_fmt_price(exit_price)}`",
             f"- **净盈亏**：**`{'+' if net >= 0 else ''}{net:.2f} {unit}`**（收益率 `{rom:+.2f}%`，已扣手续费）",
@@ -794,10 +808,13 @@ def run_us_stock_daily_rotation(
     closed_this_run: Set[str],
 ) -> None:
     """
-    v5 美股双周日线横截面动量轮动（US-D4-MomRot, 1x 纯做多）：
-    - 仅在美股常规盘窗口内且距离上次调仓 >= 10 个美股交易日时执行调仓；
+    v5/v6.1 美股双周日线横截面动量轮动（US-D4-MomRot, 1x 纯做多，支持 U0/U1 交错双槽位）：
+    - 开启 us_rot_staggered_enabled 时，将美股 100% 目标仓位拆分为 50% U0 + 50% U1（错峰 us_rot_tranche_offset_td=5 交易日），
+      使用唯一键 US:{symbol}:U0 / US:{symbol}:U1 避免同标的跨槽位覆盖；历史无后缀键自动归属 U0 平滑过渡；
+    - U1 具备冷启动护栏（U0 首次激活或距 U0 不足 5 交易日时暂不激活 U1），杜绝上线首日同日满仓；
+    - 关闭 us_rot_staggered_enabled 时，100% 退回原 v5 单槽位双周轮动逻辑；
     - SPY 日线收盘 > EMA60：等权持有 60 日风险调整动量（ret60 / vol20）前 K 强股（要求 ret60 > 0 且 close > EMA20）；
-    - SPY 日线收盘 <= EMA60：全仓退出美股轮动持仓，空仓防守。
+    - SPY 日线收盘 <= EMA60（或非调仓日连续 2 日跌破 EMA60）：统一安全清仓 U0/U1 全部美股持仓，空仓防守；
     - 非调仓日仅刷新持仓盯市浮盈浮亏，不做小时级噪声止损。
     """
     _fetch_okx = resolve("fetch_okx_candles", fetch_okx_candles)
@@ -823,91 +840,169 @@ def run_us_stock_daily_rotation(
     vol_days = int(s.get("us_rot_vol_days", 20))
     spy_ema_len = int(s.get("us_rot_spy_ema_len", 60))
     daily_gate_confirm_days = max(1, int(s.get("us_rot_daily_gate_confirm_days", 2)))
+    us_staggered = bool(s.get("us_rot_staggered_enabled", False))
+    tranche_offset_td = max(1, int(s.get("us_rot_tranche_offset_td", 5)))
 
-    # 1) 刷新现有美股持仓的盯市浮盈浮亏
-    us_open_syms = [
-        sym for sym, p in acc["positions"].items()
+    # 1) 刷新现有美股持仓的盯市浮盈浮亏（按纯净 OKX 标的缓存 1H 现价，避免 U0/U1 同标重复请求）
+    us_open_keys = [
+        pk for pk, p in acc["positions"].items()
         if str(p.get("market") or "") == "okx_us_stock"
     ]
     live_px_cache: Dict[str, float] = {}
-    for sym in us_open_syms:
-        try:
-            df_1h = _fetch_okx(sym, bar="1H", limit=5)
-            if df_1h is not None and len(df_1h) > 0:
-                px = float(df_1h.iloc[-1]["close"])
-                if math.isfinite(px) and px > 0:
-                    live_px_cache[sym] = px
-                    pos = acc["positions"][sym]
-                    pos["last_price"] = px
-                    ep = float(pos["entry_price"])
-                    if math.isfinite(ep) and ep > 0:
-                        pnl_r = (px - ep) / ep if pos.get("side", "long") == "long" else (ep - px) / ep
-                        pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
-        except Exception as exc:
-            print(f"[美股轮动盯市跳过] {sym}: {exc}")
-        _time.sleep(0.1)
+    fetched_1h_insts: Set[str] = set()
+    for pk in us_open_keys:
+        pos = acc["positions"][pk]
+        inst_id = extract_us_rot_symbol(pk, pos)
+        if inst_id not in fetched_1h_insts:
+            fetched_1h_insts.add(inst_id)
+            try:
+                df_1h = _fetch_okx(inst_id, bar="1H", limit=5)
+                if df_1h is not None and len(df_1h) > 0:
+                    px_val = float(df_1h.iloc[-1]["close"])
+                    if math.isfinite(px_val) and px_val > 0:
+                        live_px_cache[inst_id] = px_val
+            except Exception as exc:
+                print(f"[美股轮动盯市跳过] {inst_id}: {exc}")
+            _time.sleep(0.1)
+        px = live_px_cache.get(inst_id)
+        if px is not None:
+            pos["last_price"] = px
+            ep = float(pos["entry_price"])
+            if math.isfinite(ep) and ep > 0:
+                pnl_r = (px - ep) / ep if pos.get("side", "long") == "long" else (ep - px) / ep
+                pos["unrealized_pnl"] = round(max(float(pos["notional"]) * pnl_r, -float(pos["margin_used"])), 2)
 
     if not _is_us_entry(cfg):
         return
 
-    def _resolve_fresh_us_exit_px(sym: str) -> Optional[float]:
-        px = live_px_cache.get(sym)
+    def _resolve_fresh_us_exit_px(pos_key: str, pos: Optional[Dict[str, Any]] = None) -> Optional[float]:
+        inst_id = extract_us_rot_symbol(pos_key, pos)
+        px = live_px_cache.get(inst_id)
         if px is not None and math.isfinite(px) and px > 0:
             return px
         try:
-            df_tmp = _fetch_okx(sym, bar="1H", limit=2)
+            df_tmp = _fetch_okx(inst_id, bar="1H", limit=2)
             if df_tmp is not None and len(df_tmp) > 0:
                 cand = float(df_tmp.iloc[-1]["close"])
                 if math.isfinite(cand) and cand > 0:
+                    live_px_cache[inst_id] = cand
                     return cand
         except Exception as exc:
-            print(f"[美股动量轮动补拉现价失败] {sym}: {exc}")
+            print(f"[美股动量轮动补拉现价失败] {inst_id}: {exc}")
         return None
+
+    def _run_non_rebalance_early_defense() -> bool:
+        if not us_open_keys:
+            return False
+        df_spy_chk, _ = _fetch_us_daily(spy_inst, "SPY")
+        if df_spy_chk is None or len(df_spy_chk) < max(spy_ema_len + 2, daily_gate_confirm_days):
+            return False
+        spy_closes = df_spy_chk["close"].astype(float)
+        spy_ema_ser = spy_closes.ewm(span=spy_ema_len, adjust=False).mean()
+        recent_closes = spy_closes.tail(daily_gate_confirm_days)
+        recent_emas = spy_ema_ser.tail(daily_gate_confirm_days)
+        if (
+            all(math.isfinite(float(v)) and float(v) > 0 for v in recent_closes)
+            and all(math.isfinite(float(v)) and float(v) > 0 for v in recent_emas)
+            and all(float(c) < float(e) for c, e in zip(recent_closes, recent_emas))
+        ):
+            print(
+                f"[美股动量轮动提前防守] SPY 连续 {daily_gate_confirm_days} 个收盘日跌破 EMA{spy_ema_len}"
+                f"（最新 {float(recent_closes.iloc[-1]):.2f} < {float(recent_emas.iloc[-1]):.2f}），立即统一清仓美股持仓。"
+            )
+            for pk in list(us_open_keys):
+                pos = acc["positions"].get(pk)
+                if not pos:
+                    continue
+                px = _resolve_fresh_us_exit_px(pk, pos)
+                if px is None:
+                    print(f"[美股动量轮动提前防守告警] {pk} 无法获取新鲜现价，跳过本次平仓。")
+                    continue
+                _close_us_rot(
+                    portfolio,
+                    pk,
+                    px,
+                    f"SPY连续{daily_gate_confirm_days}日跌破EMA{spy_ema_len}提前防守清仓",
+                    cfg,
+                    closed_this_run,
+                )
+            _save_pf(portfolio)
+            return True
+        return False
 
     spy_inst = next((inst for inst, _ in us_targets if _extract_base(inst) == "SPY"), "SPY-USDT-SWAP")
     dt_ny_now = _now_ny()
     today_ny_str = dt_ny_now.date().isoformat()
-    last_rebal_str = portfolio.get("us_rot_last_rebalance_date")
-    if last_rebal_str:
-        last_dt = _parse_dt_in_tz(last_rebal_str, NY_TZ)
+
+    def _is_us_date_due(last_str: Optional[str]) -> Tuple[bool, int]:
+        if not last_str:
+            return True, 0
+        last_dt = _parse_dt_in_tz(last_str, NY_TZ)
         if last_dt is not None:
             td_since = _count_td(last_dt, dt_ny_now, market="okx_us_stock")
             if td_since < rebal_td:
-                if us_open_syms:
-                    df_spy_chk, _ = _fetch_us_daily(spy_inst, "SPY")
-                    if df_spy_chk is not None and len(df_spy_chk) >= max(spy_ema_len + 2, daily_gate_confirm_days):
-                        spy_closes = df_spy_chk["close"].astype(float)
-                        spy_ema_ser = spy_closes.ewm(span=spy_ema_len, adjust=False).mean()
-                        recent_closes = spy_closes.tail(daily_gate_confirm_days)
-                        recent_emas = spy_ema_ser.tail(daily_gate_confirm_days)
-                        if (
-                            all(math.isfinite(float(v)) and float(v) > 0 for v in recent_closes)
-                            and all(math.isfinite(float(v)) and float(v) > 0 for v in recent_emas)
-                            and all(float(c) < float(e) for c, e in zip(recent_closes, recent_emas))
-                        ):
-                            print(
-                                f"[美股动量轮动提前防守] SPY 连续 {daily_gate_confirm_days} 个收盘日跌破 EMA{spy_ema_len}"
-                                f"（最新 {float(recent_closes.iloc[-1]):.2f} < {float(recent_emas.iloc[-1]):.2f}），立即清仓美股持仓。"
-                            )
-                            for sym in list(us_open_syms):
-                                px = _resolve_fresh_us_exit_px(sym)
-                                if px is None:
-                                    print(f"[美股动量轮动提前防守告警] {sym} 无法获取新鲜现价，跳过本次平仓。")
-                                    continue
-                                _close_us_rot(
-                                    portfolio,
-                                    sym,
-                                    px,
-                                    f"SPY连续{daily_gate_confirm_days}日跌破EMA{spy_ema_len}提前防守清仓",
-                                    cfg,
-                                    closed_this_run,
-                                )
-                            _save_pf(portfolio)
-                            return
-                print(f"[美股动量轮动] 距上次调仓({last_rebal_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
-                return
+                return False, td_since
+            return True, td_since
+        return True, 0
 
-    print(f"[美股动量轮动] 触发双周调仓评估（Top {top_k}, 杠杆 {rot_lev:.1f}x）...")
+    u0_due = False
+    u1_due = False
+    if not us_staggered:
+        last_rebal_str = portfolio.get("us_rot_last_rebalance_date")
+        is_due, td_since = _is_us_date_due(last_rebal_str)
+        if not is_due:
+            if _run_non_rebalance_early_defense():
+                return
+            print(f"[美股动量轮动] 距上次调仓({last_rebal_str})仅 {td_since}/{rebal_td} 个交易日，维持当前持仓。")
+            return
+        print(f"[美股动量轮动] 触发双周调仓评估（Top {top_k}, 杠杆 {rot_lev:.1f}x）...")
+    else:
+        u0_last = str(
+            portfolio.get("us_rot_u0_last_rebalance_date")
+            or portfolio.get("us_rot_last_rebalance_date")
+            or ""
+        ).strip()
+        u1_last = str(portfolio.get("us_rot_u1_last_rebalance_date") or "").strip()
+        u0_due, td_u0 = _is_us_date_due(u0_last or None)
+        td_u1 = 0
+        if u1_last:
+            u1_due, td_u1 = _is_us_date_due(u1_last)
+        else:
+            # 冷启动护栏：U1 尚未首次激活时，若 U0 刚在本轮启动/调仓或距 U0 上次调仓不足 offset_td，本轮暂不激活 U1
+            if u0_due or not u0_last:
+                u1_due = False
+                print(
+                    f"[美股动量轮动] 槽位[U1]冷启动错峰保护：U0 本轮首次/到期调仓，"
+                    f"U1 延后至满 {tranche_offset_td} 个交易日后再激活。"
+                )
+            else:
+                u0_dt = _parse_dt_in_tz(u0_last, NY_TZ)
+                td_since_u0 = _count_td(u0_dt, dt_ny_now, market="okx_us_stock") if u0_dt else 0
+                if td_since_u0 < tranche_offset_td:
+                    u1_due = False
+                    print(
+                        f"[美股动量轮动] 槽位[U1]冷启动错峰保护：距 U0 上次调仓({u0_last})仅 "
+                        f"{td_since_u0}/{tranche_offset_td} 个交易日，暂不激活。"
+                    )
+                else:
+                    u1_due = True
+                    print(
+                        f"[美股动量轮动] 槽位[U1]距 U0({u0_last})已满 "
+                        f"{td_since_u0}/{tranche_offset_td} 个交易日，触发首次错峰激活！"
+                    )
+
+        if not u0_due and not u1_due:
+            if _run_non_rebalance_early_defense():
+                return
+            print(
+                f"[美股动量轮动] 双槽位均未到期（U0={u0_last or '待首轮'} {td_u0}/{rebal_td}d｜"
+                f"U1={u1_last or '冷启动等待'} {td_u1}/{rebal_td}d），维持当前持仓。"
+            )
+            return
+        print(
+            f"[美股动量轮动] 触发双槽位错峰调仓评估（U0到期={u0_due}｜U1到期={u1_due}｜单槽 Top {top_k}, 杠杆 {rot_lev:.1f}x）..."
+        )
+
     df_spy, _ = _fetch_us_daily(spy_inst, "SPY")
     if df_spy is None or len(df_spy) < spy_ema_len + 2:
         print("[美股动量轮动告警] 无法获取完整 SPY 日线数据，本轮跳过调仓（Fail-Safe）。")
@@ -967,96 +1062,278 @@ def run_us_stock_daily_rotation(
                 if math.isfinite(score):
                     target_entries.append((inst_id, ticker, float(live_px), score))
             _time.sleep(0.1)
-        target_entries.sort(key=lambda x: x[3], reverse=True)
+        target_entries.sort(key=lambda x: (-x[3], x[0]))
         target_entries = target_entries[:top_k]
 
     target_syms = {x[0] for x in target_entries}
-    us_exit_incomplete = False
-    # 2) 平掉不在目标清单中的美股持仓
-    for sym in list(us_open_syms):
-        if sym not in target_syms:
-            if spy_healthy and sym in failed_us_syms:
-                print(f"[美股动量轮动只读保护] {sym} 本轮日线抓数失败，SPY 健康期间保留持仓，不误杀。")
+
+    if not us_staggered:
+        us_exit_incomplete = False
+        # 2) 平掉不在目标清单中的美股持仓
+        for pk in list(us_open_keys):
+            pos = acc["positions"].get(pk)
+            if not pos:
                 continue
-            px = _resolve_fresh_us_exit_px(sym)
-            if px is None:
-                us_exit_incomplete = True
+            clean_sym = extract_us_rot_symbol(pk, pos)
+            if clean_sym not in target_syms:
+                if spy_healthy and clean_sym in failed_us_syms:
+                    print(f"[美股动量轮动只读保护] {clean_sym} 本轮日线抓数失败，SPY 健康期间保留持仓，不误杀。")
+                    continue
+                px = _resolve_fresh_us_exit_px(pk, pos)
+                if px is None:
+                    us_exit_incomplete = True
+                    print(
+                        f"[美股动量轮动平仓告警] {pk} 无法获取新鲜现价（live_px_cache 与 1H 补拉均失败），"
+                        "跳过本次平仓（禁止使用陈旧 last_price 假平仓），待行情恢复后重试。"
+                    )
+                    continue
+                reason = f"SPY跌破EMA{spy_ema_len}触发空仓防守" if not spy_healthy else f"双周动量排名跌出Top{top_k}"
+                _close_us_rot(portfolio, pk, px, reason, cfg, closed_this_run)
+
+        # 3) 建仓新入选的强动量美股（1x 等权，受单仓保证金上限与账户级总保证金硬上限约束）
+        eq = _calc_eq(acc)
+        max_single_pct = float(cfg["accounts"]["okx"].get("max_single_margin_pct", 20.0)) / 100.0
+        max_total_margin_pct = float(cfg["accounts"]["okx"].get("max_total_margin_pct", 60.0))
+        max_total_margin = eq * max_total_margin_pct / 100.0
+        slot_margin = round(min(eq * max_single_pct, (eq * 0.60) / max(top_k, 1)), 2)
+
+        for inst_id, ticker, live_px, score in target_entries:
+            if inst_id in acc["positions"]:
+                continue
+            if not math.isfinite(live_px) or live_px <= 0:
+                continue
+            used_margin = sum(float(p.get("margin_used", 0.0)) for p in acc["positions"].values())
+            if used_margin + slot_margin > max_total_margin + 1e-6:
                 print(
-                    f"[美股动量轮动平仓告警] {sym} 无法获取新鲜现价（live_px_cache 与 1H 补拉均失败），"
-                    "跳过本次平仓（禁止使用陈旧 last_price 假平仓），待行情恢复后重试。"
+                    f"[美股动量轮动] 触发账户级总保证金硬上限"
+                    f"（used={used_margin:.1f} + slot={slot_margin:.1f} > max={max_total_margin:.1f}），跳过 {ticker}"
                 )
                 continue
-            reason = "SPY跌破EMA60触发空仓防守" if not spy_healthy else "双周动量排名跌出Top3"
-            _close_us_rot(portfolio, sym, px, reason, cfg, closed_this_run)
-
-    # 3) 建仓新入选的强动量美股（1x 等权，受单仓保证金上限与账户级总保证金硬上限约束）
-    eq = _calc_eq(acc)
-    max_single_pct = float(cfg["accounts"]["okx"].get("max_single_margin_pct", 20.0)) / 100.0
-    max_total_margin_pct = float(cfg["accounts"]["okx"].get("max_total_margin_pct", 60.0))
-    max_total_margin = eq * max_total_margin_pct / 100.0
-    slot_margin = round(min(eq * max_single_pct, (eq * 0.60) / max(top_k, 1)), 2)
-
-    for inst_id, ticker, live_px, score in target_entries:
-        if inst_id in acc["positions"]:
-            continue
-        if not math.isfinite(live_px) or live_px <= 0:
-            continue
-        used_margin = sum(float(p.get("margin_used", 0.0)) for p in acc["positions"].values())
-        if used_margin + slot_margin > max_total_margin + 1e-6:
-            print(
-                f"[美股动量轮动] 触发账户级总保证金硬上限"
-                f"（used={used_margin:.1f} + slot={slot_margin:.1f} > max={max_total_margin:.1f}），跳过 {ticker}"
+            if float(acc["cash"]) < slot_margin or slot_margin < 50.0:
+                print(f"[美股动量轮动] 可用保证金不足（cash={acc['cash']:.1f} < {slot_margin:.1f}），跳过 {ticker}")
+                continue
+            notional = round(slot_margin * rot_lev, 2)
+            acc["cash"] = round(float(acc["cash"]) - slot_margin, 2)
+            now_iso = _now_bj().isoformat(timespec="seconds")
+            acc["positions"][inst_id] = {
+                "market": "okx_us_stock",
+                "symbol": inst_id,
+                "name": ticker,
+                "asset_type": "perp",
+                "side": "long",
+                "entry_tag": US_ROT_ENTRY,
+                "source_tag": US_ROT_SOURCE,
+                "entry_time": now_iso,
+                "entry_price": round(live_px, 6),
+                "last_price": round(live_px, 6),
+                "init_stop": round(live_px * 0.85, 6),
+                "stop_price": round(live_px * 0.85, 6),
+                "trail_stop": round(live_px * 0.85, 6),
+                "init_risk": round(live_px * 0.15, 6),
+                "extreme_price": round(live_px, 6),
+                "adverse_price": round(live_px, 6),
+                "be_moved": False,
+                "partial_tp_done": True,
+                "step_lock_level": 0,
+                "leverage": rot_lev,
+                "notional": notional,
+                "margin_used": slot_margin,
+                "unrealized_pnl": 0.0,
+                "entry_rr": f"Score:{score:.1f}",
+                "last_checked_ts": int(_time.time() * 1000),
+            }
+            _save_pf(portfolio)
+            _send_push(
+                f"【美股动量轮动建仓】{ticker} ({inst_id}) 多单",
+                [
+                    f"- **策略**：v5 双周风险调整动量 Top {top_k}（夏普动量得分 `{score:.2f}`，SPY 站上 EMA{spy_ema_len}）",
+                    f"- **成交参考价**：`{_fmt_price(live_px)}`｜**名义仓位**：`{notional:.0f} USDT`（`{rot_lev:.1f}x` 保证金 `{slot_margin:.0f} USDT`）",
+                ],
+                portfolio=portfolio,
             )
-            continue
-        if float(acc["cash"]) < slot_margin or slot_margin < 50.0:
-            print(f"[美股动量轮动] 可用保证金不足（cash={acc['cash']:.1f} < {slot_margin:.1f}），跳过 {ticker}")
-            continue
-        notional = round(slot_margin * rot_lev, 2)
-        acc["cash"] = round(float(acc["cash"]) - slot_margin, 2)
-        now_iso = _now_bj().isoformat(timespec="seconds")
-        acc["positions"][inst_id] = {
-            "market": "okx_us_stock",
-            "symbol": inst_id,
-            "name": ticker,
-            "asset_type": "perp",
-            "side": "long",
-            "entry_tag": "US-D4双周动量轮动",
-            "source_tag": "US-D4-MomRot",
-            "entry_time": now_iso,
-            "entry_price": round(live_px, 6),
-            "last_price": round(live_px, 6),
-            "init_stop": round(live_px * 0.85, 6),
-            "stop_price": round(live_px * 0.85, 6),
-            "trail_stop": round(live_px * 0.85, 6),
-            "init_risk": round(live_px * 0.15, 6),
-            "extreme_price": round(live_px, 6),
-            "adverse_price": round(live_px, 6),
-            "be_moved": False,
-            "partial_tp_done": True,
-            "step_lock_level": 0,
-            "leverage": rot_lev,
-            "notional": notional,
-            "margin_used": slot_margin,
-            "unrealized_pnl": 0.0,
-            "entry_rr": f"Score:{score:.1f}",
-            "last_checked_ts": int(_time.time() * 1000),
-        }
-        _save_pf(portfolio)
-        _send_push(
-            f"【美股动量轮动建仓】{ticker} ({inst_id}) 多单",
-            [
-                f"- **策略**：v5 双周风险调整动量 Top {top_k}（夏普动量得分 `{score:.2f}`，SPY 站上 EMA{spy_ema_len}）",
-                f"- **成交参考价**：`{_fmt_price(live_px)}`｜**名义仓位**：`{notional:.0f} USDT`（`{rot_lev:.1f}x` 保证金 `{slot_margin:.0f} USDT`）",
-            ],
-            portfolio=portfolio,
-        )
 
-    if not us_exit_incomplete:
-        portfolio["us_rot_last_rebalance_date"] = today_ny_str
+        if not us_exit_incomplete:
+            portfolio["us_rot_last_rebalance_date"] = today_ny_str
+        else:
+            print("[美股动量轮动] 存在缺新鲜现价未完成平仓，暂不更新 us_rot_last_rebalance_date，待下轮重试。")
+        _save_pf(portfolio)
+        print(f"[美股动量轮动] 本轮调仓完成，目标持仓：{[x[1] for x in target_entries]}")
+        return
+
+    # ==================== v6.1 美股交错双槽位（50% U0 + 50% U1，错峰 5 交易日） ====================
+    us_open_by_tranche: Dict[str, List[str]] = {"U0": [], "U1": []}
+    for pk in us_open_keys:
+        if pk in acc["positions"]:
+            tid = get_us_rot_tranche_id(pk, acc["positions"][pk])
+            us_open_by_tranche[tid].append(pk)
+
+    bear_exit_incomplete = False
+    tranche_exit_incomplete: Dict[str, bool] = {"U0": False, "U1": False}
+
+    # 2) 先统一执行卖出（释放现金）：SPY <= EMA60 时，U0/U1 全部槽位统一安全退出防守
+    if not spy_healthy:
+        def_reason = f"SPY跌破EMA{spy_ema_len}触发空仓防守"
+        for pk in list(us_open_keys):
+            pos = acc["positions"].get(pk)
+            if not pos:
+                continue
+            px = _resolve_fresh_us_exit_px(pk, pos)
+            if px is None:
+                bear_exit_incomplete = True
+                print(
+                    f"[美股动量轮动平仓告警] {pk} 无法获取新鲜现价（live_px_cache 与 1H 补拉均失败），"
+                    "跳过本次防守平仓（禁止使用陈旧 last_price 假平仓），待行情恢复后重试。"
+                )
+                continue
+            _close_us_rot(portfolio, pk, px, def_reason, cfg, closed_this_run)
     else:
-        print("[美股动量轮动] 存在缺新鲜现价未完成平仓，暂不更新 us_rot_last_rebalance_date，待下轮重试。")
+        for tid, is_due in (("U0", u0_due), ("U1", u1_due)):
+            if not is_due:
+                continue
+            for pk in list(us_open_by_tranche[tid]):
+                pos = acc["positions"].get(pk)
+                if not pos:
+                    continue
+                clean_sym = extract_us_rot_symbol(pk, pos)
+                if clean_sym not in target_syms:
+                    if clean_sym in failed_us_syms:
+                        print(f"[美股动量轮动只读保护] 槽位[{tid}] {clean_sym} 本轮日线抓数失败，SPY 健康期间保留持仓，不误杀。")
+                        continue
+                    px = _resolve_fresh_us_exit_px(pk, pos)
+                    if px is None:
+                        tranche_exit_incomplete[tid] = True
+                        print(
+                            f"[美股动量轮动平仓告警] 槽位[{tid}] {pk} 无法获取新鲜现价（live_px_cache 与 1H 补拉均失败），"
+                            "跳过本次平仓（禁止使用陈旧 last_price 假平仓），待行情恢复后重试。"
+                        )
+                        continue
+                    _close_us_rot(portfolio, pk, px, f"双周动量轮动[{tid}]排名跌出Top{top_k}", cfg, closed_this_run)
+
+    # 3) 建仓到期槽位的新入选标的（50% U0 + 50% U1，每槽位 Top K，兼顾冷启动过渡与 60%/20% 保证金风控）
+    if spy_healthy:
+        eq = _calc_eq(acc)
+        max_single_pct = float(cfg["accounts"]["okx"].get("max_single_margin_pct", 20.0)) / 100.0
+        max_total_margin_pct = float(cfg["accounts"]["okx"].get("max_total_margin_pct", 60.0))
+        max_total_margin = eq * max_total_margin_pct / 100.0
+        max_single_margin = eq * max_single_pct
+        us_target_cap = eq * (min(max_total_margin_pct, 60.0) / 100.0)
+        tranche_target_cap = us_target_cap * 0.5
+        slot_margin = round(min(max_single_margin * 0.5, tranche_target_cap / max(top_k, 1)), 2)
+
+        def _open_us_tranche_targets(tranche_id: str) -> List[str]:
+            tranche_positions = [
+                (pk, p)
+                for pk, p in acc["positions"].items()
+                if str(p.get("market") or "") == "okx_us_stock"
+                and get_us_rot_tranche_id(pk, p) == tranche_id
+            ]
+            held_syms = {extract_us_rot_symbol(pk, p) for pk, p in tranche_positions}
+            open_count = len(tranche_positions)
+            if open_count >= top_k:
+                return []
+
+            curr_tranche_margin = sum(float(p.get("margin_used", 0.0)) for _, p in tranche_positions)
+            tranche_room = max(0.0, tranche_target_cap - curr_tranche_margin)
+            entry_tag = f"{US_ROT_ENTRY}[{tranche_id}]"
+            opened: List[str] = []
+
+            for inst_id, ticker, live_px, score in target_entries:
+                if open_count >= top_k:
+                    break
+                pos_key = make_us_rot_pos_key(inst_id, tranche_id)
+                if inst_id in held_syms or pos_key in acc["positions"] or pos_key in closed_this_run:
+                    continue
+                if not math.isfinite(live_px) or live_px <= 0:
+                    continue
+
+                used_margin = sum(float(p.get("margin_used", 0.0)) for p in acc["positions"].values())
+                account_room = max(0.0, max_total_margin - used_margin)
+                sym_margin = sum(
+                    float(p.get("margin_used", 0.0))
+                    for pk_i, p in acc["positions"].items()
+                    if str(p.get("market") or "") == "okx_us_stock"
+                    and extract_us_rot_symbol(pk_i, p) == inst_id
+                )
+                single_sym_room = max(0.0, max_single_margin - sym_margin)
+                avail_cash = max(0.0, float(acc["cash"]))
+
+                actual_margin = round(min(slot_margin, tranche_room, account_room, single_sym_room, avail_cash), 2)
+                min_acceptable = max(50.0, round(slot_margin * 0.5, 2))
+                if actual_margin < min_acceptable:
+                    print(
+                        f"[美股动量轮动·{tranche_id}跳过] {ticker} 可用槽位保证金不足"
+                        f"（slot={slot_margin:.1f}, tranche_room={tranche_room:.1f}, "
+                        f"acc_room={account_room:.1f}, sym_room={single_sym_room:.1f}, cash={avail_cash:.1f}）"
+                    )
+                    continue
+
+                notional = round(actual_margin * rot_lev, 2)
+                acc["cash"] = round(float(acc["cash"]) - actual_margin, 2)
+                tranche_room = max(0.0, tranche_room - actual_margin)
+                now_iso = _now_bj().isoformat(timespec="seconds")
+                acc["positions"][pos_key] = {
+                    "market": "okx_us_stock",
+                    "symbol": inst_id,
+                    "tranche_id": tranche_id,
+                    "name": ticker,
+                    "asset_type": "perp",
+                    "side": "long",
+                    "entry_tag": entry_tag,
+                    "source_tag": US_ROT_SOURCE,
+                    "entry_time": now_iso,
+                    "entry_price": round(live_px, 6),
+                    "last_price": round(live_px, 6),
+                    "init_stop": round(live_px * 0.85, 6),
+                    "stop_price": round(live_px * 0.85, 6),
+                    "trail_stop": round(live_px * 0.85, 6),
+                    "init_risk": round(live_px * 0.15, 6),
+                    "extreme_price": round(live_px, 6),
+                    "adverse_price": round(live_px, 6),
+                    "be_moved": False,
+                    "partial_tp_done": True,
+                    "step_lock_level": 0,
+                    "leverage": rot_lev,
+                    "notional": notional,
+                    "margin_used": actual_margin,
+                    "unrealized_pnl": 0.0,
+                    "entry_rr": f"Score:{score:.1f}",
+                    "last_checked_ts": int(_time.time() * 1000),
+                }
+                held_syms.add(inst_id)
+                open_count += 1
+                opened.append(ticker)
+                _save_pf(portfolio)
+                _send_push(
+                    f"【美股动量轮动建仓】{ticker} ({inst_id}·{tranche_id}) 多单",
+                    [
+                        f"- **策略槽位**：{entry_tag}（v6.1 错峰双槽位 50%×2，Top {top_k}，夏普动量得分 `{score:.2f}`，SPY 站上 EMA{spy_ema_len}）",
+                        f"- **成交参考价**：`{_fmt_price(live_px)}`｜**名义仓位**：`{notional:.0f} USDT`（`{rot_lev:.1f}x` 保证金 `{actual_margin:.0f} USDT`）",
+                    ],
+                    portfolio=portfolio,
+                )
+            return opened
+
+        if u0_due:
+            _open_us_tranche_targets("U0")
+        if u1_due:
+            _open_us_tranche_targets("U1")
+
+    if u0_due:
+        if not bear_exit_incomplete and not tranche_exit_incomplete["U0"]:
+            portfolio["us_rot_last_rebalance_date"] = today_ny_str
+            portfolio["us_rot_u0_last_rebalance_date"] = today_ny_str
+        else:
+            print("[美股动量轮动] 槽位[U0]存在缺新鲜现价未完成平仓，暂不更新 U0 调仓日期，待下轮重试。")
+    if u1_due:
+        if not bear_exit_incomplete and not tranche_exit_incomplete["U1"]:
+            portfolio["us_rot_u1_last_rebalance_date"] = today_ny_str
+        else:
+            print("[美股动量轮动] 槽位[U1]存在缺新鲜现价未完成平仓，暂不更新 U1 调仓日期，待下轮重试。")
     _save_pf(portfolio)
-    print(f"[美股动量轮动] 本轮调仓完成，目标持仓：{[x[1] for x in target_entries]}")
+    print(
+        f"[美股动量轮动] 本轮双槽位调仓完成（U0到期={u0_due}｜U1到期={u1_due}），"
+        f"目标持仓：{[x[1] for x in target_entries]}"
+    )
 
 
 def evaluate_a_share_market_gate_and_rs(

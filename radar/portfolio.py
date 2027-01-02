@@ -22,6 +22,7 @@ from radar.config_time import (
     TRADES_CSV_PATH,
     WEEKLY_REPORT_PATH,
     extract_a_share_code,
+    extract_us_rot_symbol,
     fmt_price,
     now_bj,
 )
@@ -185,6 +186,9 @@ def normalize_portfolio(pf: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, An
                 pos.setdefault("symbol", clean_code)
                 pos.setdefault("asset_type", "etf" if clean_code.startswith(("5", "1")) else "stock")
             else:
+                if str(pos.get("market") or "") == "okx_us_stock" or str(sym).startswith("US:"):
+                    clean_us = extract_us_rot_symbol(sym, pos)
+                    pos.setdefault("symbol", clean_us)
                 pos.setdefault("asset_type", "perp")
     return pf
 
